@@ -238,6 +238,19 @@ const ReportDashboard: React.FC<ReportDashboardProps> = ({ reportDates, reportCa
   const operatingTotal = operatingAcct + otherAssets;
   const reserveTotal = bocReserve + sandySpringReserve;
 
+  // Operating fund balance: what the operating side actually has once money
+  // owed back (owners' prepayments for next year) is taken out. The prior-year
+  // deficit is already netted into it, since it is carried in equity.
+  const reportYear = Number(selectedDate.slice(0, 4));
+  const prepaidAssessments = reportData.liabilities?.prepaidAssessments ?? 0;
+  const operatingFundBalance = operatingTotal - prepaidAssessments;
+  const netAssets = totalAssets - prepaidAssessments;
+  const priorYearDeficit = reportData.priorYearDeficit ?? 0;
+  const remainingExpenses = reportData.yearEndProjection?.remainingExpenses;
+  const remainingExpenseTotal = remainingExpenses?.reduce((sum, item) => sum + item.amount, 0) ?? 0;
+  const projectedYearEnd = operatingFundBalance - remainingExpenseTotal;
+  const projectedSurplus = projectedYearEnd + priorYearDeficit;
+
   const FormattedInput = ({ label, value, onChange }: FormattedInputProps) => {
     const [displayValue, setDisplayValue] = useState(formatWithCommas(value));
     const [isFocused, setIsFocused] = useState(false);
@@ -563,6 +576,37 @@ const ReportDashboard: React.FC<ReportDashboardProps> = ({ reportDates, reportCa
         <p className="mt-2 text-xs text-gray-500 text-right">
           * Projections based on {monthsElapsed} months of spending data
         </p>
+
+        {remainingExpenses && (
+          <div className="mt-6 bg-white rounded-lg shadow-md border border-gray-200 p-4">
+            <h3 className="font-semibold text-gray-700 mb-3 border-b pb-2">Projected Year-End Operating Balance</h3>
+            <div className="space-y-1 text-sm">
+              <div className="flex justify-between py-1">
+                <span className="font-medium text-gray-800">Operating fund balance</span>
+                <span className="font-medium text-gray-800">{formatCurrency(operatingFundBalance)}</span>
+              </div>
+              {remainingExpenses.map((item, i) => (
+                <div key={i} className="flex justify-between py-1 border-b border-gray-100 last:border-0">
+                  <span className="text-gray-600 pl-4">{item.name}</span>
+                  <span className="text-gray-700">−{formatCurrency(item.amount)}</span>
+                </div>
+              ))}
+              <div className="flex justify-between pt-2 border-t border-gray-300">
+                <span className="text-gray-700">Expected expenses to Dec 31</span>
+                <span className="text-gray-800 font-medium">−{formatCurrency(remainingExpenseTotal)}</span>
+              </div>
+              <div className="flex justify-between pt-2 border-t border-gray-300">
+                <span className="font-semibold text-gray-800">Projected year-end balance</span>
+                <span className={`font-bold ${projectedYearEnd >= 0 ? 'text-green-700' : 'text-red-600'}`}>
+                  {formatCurrency(projectedYearEnd)}
+                </span>
+              </div>
+            </div>
+            {reportData.yearEndProjection?.note && (
+              <p className="mt-3 text-xs text-gray-500">{reportData.yearEndProjection.note}</p>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -800,43 +844,72 @@ const ReportDashboard: React.FC<ReportDashboardProps> = ({ reportDates, reportCa
           <div className="bg-gradient-to-br from-blue-50 to-blue-100 rounded-lg shadow-md p-4 border border-blue-200">
             <h3 className="text-lg font-semibold text-blue-800 mb-3 border-b border-blue-200 pb-2">Summary</h3>
 
-            <div className="space-y-3">
+            <div className="space-y-2 text-sm">
               <div className="flex justify-between">
-                <span className="text-gray-700">Budget Remaining</span>
-                <span className={`font-semibold ${totalBudget - totalSpend >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                  {formatCurrency(totalBudget - totalSpend)}
-                </span>
+                <span className="text-gray-700">Operating bank account</span>
+                <span className="font-medium text-gray-800">{formatCurrency(operatingAcct)}</span>
               </div>
-
               <div className="flex justify-between">
-                <span className="text-gray-700">Total Reserves</span>
-                <span className="font-semibold text-emerald-600">
-                  {formatCurrency(reserveTotal)}
-                </span>
+                <span className="text-gray-700">Receivables &amp; prepaids</span>
+                <span className="font-medium text-gray-800">{formatCurrency(otherAssets)}</span>
               </div>
-
-              <div className="flex justify-between">
-                <span className="text-gray-700">Operating Cash</span>
-                <span className="font-semibold text-blue-600">
-                  {formatCurrency(operatingTotal)}
-                </span>
-              </div>
-
-              {reportData?.priorYearDeficit != null && reportData.priorYearDeficit > 0 && (
+              {prepaidAssessments > 0 && (
                 <div className="flex justify-between">
-                  <span className="text-red-600">Prior Year Deficit</span>
-                  <span className="font-semibold text-red-600">
-                    −{formatCurrency(reportData.priorYearDeficit)}
-                  </span>
+                  <span className="text-gray-700">Prepaid by owners for {reportYear + 1}</span>
+                  <span className="font-medium text-gray-800">−{formatCurrency(prepaidAssessments)}</span>
                 </div>
               )}
 
               <div className="pt-2 border-t border-blue-200">
                 <div className="flex justify-between">
-                  <span className="text-gray-700 font-medium">Net Assets</span>
-                  <span className="font-bold text-blue-700 text-lg">
-                    {formatCurrency(totalAssets)}
-                  </span>
+                  <span className="text-gray-800 font-medium">Operating fund balance</span>
+                  <span className="font-semibold text-blue-700">{formatCurrency(operatingFundBalance)}</span>
+                </div>
+                {priorYearDeficit > 0 && (
+                  <p className="text-xs text-gray-500">
+                    Already net of the {formatCurrency(priorYearDeficit)} prior-year deficit
+                  </p>
+                )}
+              </div>
+
+              {remainingExpenses && (
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-gray-700">Expected expenses to Dec 31</span>
+                    <span className="font-medium text-gray-800">−{formatCurrency(remainingExpenseTotal)}</span>
+                  </div>
+                  <div className="pt-2 border-t border-blue-200">
+                    <div className="flex justify-between items-baseline">
+                      <span className="text-gray-800 font-medium">Projected year-end balance</span>
+                      <span className={`font-bold text-lg ${projectedYearEnd >= 0 ? 'text-green-700' : 'text-red-600'}`}>
+                        {formatCurrency(projectedYearEnd)}
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-500">
+                      Projected {reportYear} {projectedSurplus >= 0 ? 'surplus' : 'deficit'} of {formatCurrency(Math.abs(projectedSurplus))}
+                      {priorYearDeficit > 0 && `, less the ${formatCurrency(priorYearDeficit)} prior-year deficit`}
+                    </p>
+                  </div>
+                </>
+              )}
+
+              <div className="pt-2 border-t border-blue-200 space-y-2">
+                <div className="flex justify-between">
+                  <span className="text-gray-700">Total reserves</span>
+                  <span className="font-semibold text-emerald-600">{formatCurrency(reserveTotal)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-gray-700">Net assets</span>
+                  <span className="font-semibold text-blue-700">{formatCurrency(netAssets)}</span>
+                </div>
+                <div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-700">Unspent budget</span>
+                    <span className={`font-medium ${totalBudget - totalSpend >= 0 ? 'text-gray-800' : 'text-red-600'}`}>
+                      {formatCurrency(totalBudget - totalSpend)}
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-500">Annual budget minus spending to date, not cash</p>
                 </div>
               </div>
             </div>

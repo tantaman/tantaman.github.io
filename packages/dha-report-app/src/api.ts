@@ -74,6 +74,19 @@ export interface ReportData {
     sandySpringReserve: number;
     otherAssets: number;
   };
+  // Operating-fund liabilities. Prepaid assessments are owners paying next
+  // year's dues early: the cash is in the operating account but isn't this
+  // year's money.
+  liabilities?: {
+    prepaidAssessments: number;
+  };
+  // Expected operating expenses from the report date through Dec 31. The
+  // projected year-end operating balance is the operating fund balance
+  // (operating assets − liabilities) minus their sum.
+  yearEndProjection?: {
+    remainingExpenses: DetailItem[];
+    note?: string;
+  };
   landscapeCommittee: {
     budget: number;
     spend: number;
