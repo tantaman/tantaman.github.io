@@ -9,25 +9,23 @@ export async function handlePasteFile(request: Request, pasteId: string, fileNam
   try {
     const row = await withServerRead(
       async (db) => {
-        const pub = await db.queryOne<{ storageKey: string }>(
-          `SELECT a.storageKey
-           FROM main.pasteAttachment a
-           JOIN main.paste p ON p.id = a.pasteId
-           WHERE a.pasteId = ? AND a.fileName = ?
-           ORDER BY a.createdAt DESC, a.id DESC
-           LIMIT 1`,
-          [pasteId, fileName],
-        );
-        if (pub) return pub;
-        return db.queryOne<{ storageKey: string }>(
-          `SELECT a.storageKey
-           FROM priv.pasteAttachment a
-           JOIN priv.paste p ON p.id = a.pasteId
-           WHERE a.pasteId = ? AND a.fileName = ?
-           ORDER BY a.createdAt DESC, a.id DESC
-           LIMIT 1`,
-          [pasteId, fileName],
-        );
+        for (const schema of ["main", "priv"] as const) {
+          const att = await db.queryOne<{ storageKey: string }>(
+            `SELECT storageKey
+             FROM ${schema}.pasteAttachment
+             WHERE pasteId = ? AND fileName = ?
+             ORDER BY createdAt DESC, id DESC
+             LIMIT 1`,
+            [pasteId, fileName],
+          );
+          if (!att) continue;
+          const exists = await db.queryOne<{ id: string }>(
+            `SELECT id FROM ${schema}.paste WHERE id = ? LIMIT 1`,
+            [pasteId],
+          );
+          if (exists) return att;
+        }
+        return null;
       },
       { includePrivate: true },
     );

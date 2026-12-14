@@ -24,6 +24,7 @@ export class BrowserR2Adapter implements ObjectStoreAdapter {
   private readonly baseUrl: string;
   private pubCachePromise: Promise<Cache | null> | null = null;
   private privCachePromise: Promise<Cache | null> | null = null;
+  private readonly inflightRanges = new Map<string, Promise<Uint8Array | null>>();
 
   constructor(baseUrl = "") {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
@@ -132,46 +133,62 @@ export class BrowserR2Adapter implements ObjectStoreAdapter {
   async getRange(uri: string, segId: bigint, offset: number, length: number): Promise<Uint8Array | null> {
     const scope = parseDbScope(uri);
     const segHex = hex16(segId);
-    const cache = await this.getCache(scope);
     const cKey = chunkCacheKey(scope, segHex, offset, length);
 
-    if (cache) {
-      try {
-        const hit = await cache.match(cKey);
-        if (hit) return new Uint8Array(await hit.arrayBuffer());
-      } catch {
-        // Ignore transient Cache API errors and fall through to network.
+    const existing = this.inflightRanges.get(cKey);
+    if (existing) return existing;
+
+    const task = (async (): Promise<Uint8Array | null> => {
+      const cache = await this.getCache(scope);
+      if (cache) {
+        try {
+          const hit = await cache.match(cKey);
+          if (hit) return new Uint8Array(await hit.arrayBuffer());
+        } catch {
+          // Ignore transient Cache API errors and fall through to network.
+        }
       }
-    }
 
-    const url = `${this.baseUrl}/api/db/${scope}/seg/${segHex}.cow`;
-    const end = offset + length - 1;
-    const res = await fetch(url, {
-      method: "GET",
-      headers: { Range: `bytes=${offset}-${end}` },
-      credentials: "same-origin",
-    });
-    if (res.status === 404 || res.status === 416) return null;
-    if (!res.ok) {
-      throw new Error(`GET ${url} (${offset}-${end}) failed with HTTP ${res.status}`);
-    }
-    const buf = new Uint8Array(await res.arrayBuffer());
+      const url = `${this.baseUrl}/api/db/${scope}/seg/${segHex}.cow`;
+      const end = offset + length - 1;
+      // `cache: "no-store"` bypasses Chromium's HTTP disk-cache per-URL lock (`HTTP_CACHE_LOCK`),
+      // which otherwise serializes concurrent Range requests to the same `.cow` segment URL into
+      // 1.3-1.8s sequential stalls. Persistent caching lives in Cache API above.
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { Range: `bytes=${offset}-${end}` },
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (res.status === 404 || res.status === 416) return null;
+      if (!res.ok) {
+        throw new Error(`GET ${url} (${offset}-${end}) failed with HTTP ${res.status}`);
+      }
+      const buf = new Uint8Array(await res.arrayBuffer());
 
-    // Store as a synthetic 200 OK response in Cache API (immutable segment bytes never change).
-    if (cache && buf.byteLength > 0) {
-      void cache
-        .put(
-          cKey,
-          new Response(buf, {
-            status: 200,
-            headers: {
-              "Content-Type": "application/octet-stream",
-              "Cache-Control": "public, max-age=31536000, immutable",
-            },
-          }),
-        )
-        .catch(() => {});
+      // Store as a synthetic 200 OK response in Cache API (immutable segment bytes never change).
+      if (cache && buf.byteLength > 0) {
+        void cache
+          .put(
+            cKey,
+            new Response(buf, {
+              status: 200,
+              headers: {
+                "Content-Type": "application/octet-stream",
+                "Cache-Control": "public, max-age=31536000, immutable",
+              },
+            }),
+          )
+          .catch(() => {});
+      }
+      return buf;
+    })();
+
+    this.inflightRanges.set(cKey, task);
+    try {
+      return await task;
+    } finally {
+      this.inflightRanges.delete(cKey);
     }
-    return buf;
   }
 }

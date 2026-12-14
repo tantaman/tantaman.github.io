@@ -11,6 +11,18 @@ import { loadDbBuckets, localDbRootDir } from "./server-db.ts";
 
 const SEG_KEY_RE = /^seg\/[0-9a-f]{16}\.cow$/;
 
+function parseClosedRangeHeader(header: string | null): { offset: number; length: number } | "unsatisfiable" | null {
+  if (!header) return null;
+  const match = /^bytes=(\d+)-(\d+)$/i.exec(header.trim());
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+    return "unsatisfiable";
+  }
+  return { offset: start, length: end - start + 1 };
+}
+
 function parseRangeHeader(header: string | null, totalSize: number): { offset: number; length: number } | "unsatisfiable" | null {
   if (!header) return null;
   const match = /^bytes=(\d+)-(\d*)$/i.exec(header.trim());
@@ -22,6 +34,12 @@ function parseRangeHeader(header: string | null, totalSize: number): { offset: n
   }
   const end = Math.min(endRaw, totalSize - 1);
   return { offset: start, length: end - start + 1 };
+}
+
+function getEdgeCache(): Cache | null {
+  if (typeof caches === "undefined") return null;
+  const def = (caches as unknown as { default?: Cache }).default;
+  return def ?? null;
 }
 
 function normalizeEtag(etag: string): string {
@@ -85,7 +103,7 @@ export async function handleDbProxy(request: Request, splat: string): Promise<Re
   const buckets = await loadDbBuckets();
   if (buckets) {
     const bucket = scope === "private" ? buckets.privateBucket : buckets.publicBucket;
-    return serveFromR2Bucket(request, bucket, relKey, isHead, cacheControl);
+    return serveFromR2Bucket(request, bucket, scope, relKey, isHead, cacheControl);
   }
 
   return serveFromLocalFs(request, scope, relKey, isHead, cacheControl);
@@ -94,10 +112,140 @@ export async function handleDbProxy(request: Request, splat: string): Promise<Re
 async function serveFromR2Bucket(
   request: Request,
   bucket: R2Bucket,
+  scope: "public" | "private",
   key: string,
   isHeadObj: boolean,
   cacheControl: string,
 ): Promise<Response> {
+  // Fast path 1: `GET /api/db/{public,private}/meta/head` in ONE R2 round-trip via conditional get.
+  if (isHeadObj && request.method === "GET") {
+    const inm = request.headers.get("If-None-Match");
+    const cleanInm = inm ? stripQuotes(inm) : "";
+    const obj = await bucket.get(
+      key,
+      cleanInm ? { onlyIf: { etagDoesNotMatch: cleanInm } } : undefined,
+    );
+    if (!obj) return textError(404, "Not found");
+    const etag = normalizeEtag(obj.httpEtag || obj.etag);
+    if (!("body" in obj) || !obj.body) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          "Cache-Control": cacheControl,
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+    return new Response(obj.body, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(obj.size),
+        "Cache-Control": cacheControl,
+        ETag: etag,
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  }
+
+  // Fast path 2: `GET` on an immutable `.cow` segment with a closed `Range: bytes=start-end` header
+  // (what BrowserR2Adapter always sends). Uses Cloudflare Edge Cache for public chunks and performs
+  // ONE R2 `bucket.get({ range })` on miss instead of `bucket.head()` + `bucket.get()`.
+  if (!isHeadObj && request.method === "GET") {
+    const closed = parseClosedRangeHeader(request.headers.get("Range"));
+    if (closed === "unsatisfiable") {
+      return new Response(null, { status: 416, headers: { "Cache-Control": "no-store" } });
+    }
+    if (closed) {
+      const endReq = closed.offset + closed.length - 1;
+      const edgeCache = scope === "public" ? getEdgeCache() : null;
+      const cacheReq = edgeCache
+        ? new Request(`${new URL(request.url).origin}/api/db/public/${key}?r=${closed.offset}-${endReq}`, {
+            method: "GET",
+          })
+        : null;
+
+      if (edgeCache && cacheReq) {
+        try {
+          const hit = await edgeCache.match(cacheReq);
+          if (hit) {
+            const totalSize = Number(hit.headers.get("X-Mvcc-Total-Size") || "0");
+            const etag = hit.headers.get("X-Mvcc-ETag") || "";
+            const bodyLen = Number(hit.headers.get("Content-Length") || "0");
+            if (totalSize > 0 && bodyLen > 0) {
+              const headers = new Headers({
+                "Content-Type": "application/octet-stream",
+                "Cache-Control": cacheControl,
+                "Accept-Ranges": "bytes",
+                "Content-Length": String(bodyLen),
+                "Content-Range": `bytes ${closed.offset}-${closed.offset + bodyLen - 1}/${totalSize}`,
+                Vary: "Range",
+                "X-Content-Type-Options": "nosniff",
+                "X-Mvcc-Edge-Cache": "HIT",
+              });
+              if (etag) headers.set("ETag", etag);
+              return new Response(hit.body, { status: 206, headers });
+            }
+          }
+        } catch {
+          // Ignore transient edge cache errors and fall through to R2.
+        }
+      }
+
+      const obj = await bucket.get(key, { range: { offset: closed.offset, length: closed.length } });
+      if (!obj) return textError(404, "Not found");
+      if (closed.offset >= obj.size) {
+        await obj.body.cancel().catch(() => {});
+        return new Response(null, {
+          status: 416,
+          headers: { "Content-Range": `bytes */${obj.size}`, "Cache-Control": "no-store" },
+        });
+      }
+
+      const actualLength = Math.min(closed.length, obj.size - closed.offset);
+      const etag = normalizeEtag(obj.httpEtag || obj.etag);
+      const headers = new Headers({
+        "Content-Type": "application/octet-stream",
+        "Cache-Control": cacheControl,
+        "Accept-Ranges": "bytes",
+        "Content-Length": String(actualLength),
+        "Content-Range": `bytes ${closed.offset}-${closed.offset + actualLength - 1}/${obj.size}`,
+        ETag: etag,
+        Vary: "Range",
+        "X-Content-Type-Options": "nosniff",
+      });
+
+      if (edgeCache && cacheReq && actualLength > 0) {
+        const bytes = await obj.arrayBuffer();
+        headers.set("Content-Length", String(bytes.byteLength));
+        headers.set("Content-Range", `bytes ${closed.offset}-${closed.offset + bytes.byteLength - 1}/${obj.size}`);
+        headers.set("X-Mvcc-Edge-Cache", "MISS");
+        try {
+          await edgeCache.put(
+            cacheReq,
+            new Response(bytes.slice(0), {
+              status: 200,
+              headers: {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": String(bytes.byteLength),
+                "Cache-Control": "public, max-age=31536000, immutable",
+                "X-Mvcc-Total-Size": String(obj.size),
+                "X-Mvcc-ETag": etag,
+              },
+            }),
+          );
+        } catch {
+          // Non-fatal: still return the chunk to the caller.
+        }
+        return new Response(bytes, { status: 206, headers });
+      }
+
+      return new Response(obj.body, { status: 206, headers });
+    }
+  }
+
+  // Fallback for HEAD, full-file GET, or open-ended `bytes=N-` ranges.
   const headObj = await bucket.head(key);
   if (!headObj) return textError(404, "Not found");
 
@@ -143,6 +291,7 @@ async function serveFromR2Bucket(
   if (range) {
     headers.set("Content-Length", String(range.length));
     headers.set("Content-Range", `bytes ${range.offset}-${range.offset + range.length - 1}/${headObj.size}`);
+    headers.set("Vary", "Range");
     return new Response(obj.body, { status: 206, headers });
   }
 
