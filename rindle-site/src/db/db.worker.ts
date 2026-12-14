@@ -111,6 +111,10 @@ async function handleMessage(msg: WorkerRequest): Promise<unknown> {
       for (const h of msg.heads) {
         if (db.hasSchema(h.schema)) {
           if (await db.applyRemoteHead(h.schema, h.data, h.etag)) changed = true;
+          if (adapter) {
+            const uri = h.schema === "priv" ? "s3://private" : "s3://public";
+            void adapter.saveCachedHead(uri, h.data, h.etag);
+          }
         }
       }
       return { changed };
