@@ -1,5 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 
 import { authClient } from "../auth-client.ts";
 import {
@@ -8,15 +7,15 @@ import {
 } from "../components/Paste.queries.ts";
 import { PasteEditor } from "../components/PasteEditor.tsx";
 import { PasteList } from "../components/PasteList.tsx";
+import { useSqlQuery } from "../db/react.tsx";
+import { db } from "../db/tanstack.ts";
 import { useHydrated } from "../lib/hydration.ts";
-import { currentQueryContext } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
 
 const PUBLIC_LIMIT = 20;
 
 export const Route = createFileRoute("/paste/")({
-  loader: rindle.loader({
-    query: () => pastesQuery({ limit: PUBLIC_LIMIT }, currentQueryContext()),
+  loader: db.loader({
+    query: () => pastesQuery({ limit: PUBLIC_LIMIT }),
   }),
   component: PasteHome,
 });
@@ -30,16 +29,12 @@ function PasteHome() {
 }
 
 function PasteAuthorHome() {
-  const [rows] = useRoot(pastesQuery, { limit: PUBLIC_LIMIT }, currentQueryContext());
+  const [rows] = useSqlQuery(pastesQuery, { limit: PUBLIC_LIMIT });
   return <PasteEditor recent={rows.slice(0, PASTES_RECENT_LIMIT)} />;
 }
 
 function PublicPasteHome() {
-  const [rows, { status }] = useRoot(
-    pastesQuery,
-    { limit: PUBLIC_LIMIT },
-    currentQueryContext(),
-  );
+  const [rows, { status }] = useSqlQuery(pastesQuery, { limit: PUBLIC_LIMIT });
   const visible = rows.slice(0, PUBLIC_LIMIT);
   return (
     <section className="paste-landing">

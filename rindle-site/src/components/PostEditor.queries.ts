@@ -1,76 +1,90 @@
-// The private authoring projection. Keeping it separate from PostDetailFragment means public readers
-// receive rendered HTML without also downloading the raw Markdown and enrichment bookkeeping.
+// Authoring projection for the blog post editor. Returns empty/null when not signed in as admin.
 
-import { defineFragment, defineQuery } from "@rindle/client";
 import { z } from "zod";
 
-import { post, postFacet, q } from "../../shared/app-def.ts";
-import { canPublish, type QueryContext } from "../../shared/auth.ts";
+import { defineSqlQuery } from "../db/types.ts";
 
-export const PostEditorFragment = defineFragment(post, (p) =>
-  p.select(
-    "id",
-    "title",
-    "date",
-    "description",
-    "thesis",
-    "tags",
-    "concern",
-    "form",
-    "kind",
-    "image",
-    "body",
-    "cardImage",
-    "pinned",
-    "color",
-    "contentRevision",
-    "colorRevision",
-    "colorProjectionVersion",
-    "colorStatus",
-  ),
-);
+export interface PostEditorRow {
+  id: string;
+  title: string;
+  date: string;
+  description: string | null;
+  thesis: string | null;
+  tags: string;
+  concern: string;
+  form: string | null;
+  kind: string | null;
+  image: string | null;
+  body: string;
+  cardImage: string | null;
+  pinned: number;
+  color: string | null;
+  contentRevision: string | null;
+  colorRevision: string | null;
+  colorProjectionVersion: string | null;
+  colorStatus: string | null;
+}
+
+export interface PostEditorFacetOptionRow {
+  facet: string;
+  value: string;
+}
+
+export interface PostEditorMetadataOptionRow {
+  form: string | null;
+  kind: string | null;
+}
 
 const editorSlugArgs = z.string().max(200);
 
-export const postEditorQuery = defineQuery(
-  "postEditor",
-  (raw) => editorSlugArgs.parse(raw),
-  (slug, ctx: QueryContext) => {
-    let query = q.post.where.id(slug);
-    // Two distinct equalities on the primary key are an unconditionally empty public projection.
-    if (!canPublish(ctx.user)) query = query.where.id(`${slug}#denied`);
-    return query.include(PostEditorFragment).one();
+export const postEditorQuery = defineSqlQuery({
+  name: "postEditor",
+  tables: ["post", "postBody"],
+  empty: null as PostEditorRow | null,
+  parseArgs: (raw) => editorSlugArgs.parse(raw),
+  run: (runner, slug) => {
+    if (!runner.admin || !slug) return Promise.resolve(null);
+    return runner.queryOne<PostEditorRow>(
+      `SELECT p.id, p.title, p.date, p.description, p.thesis, p.tags, p.concern,
+              p.form, p.kind, p.image, COALESCE(b.body, '') AS body, p.cardImage, p.pinned,
+              p.color, p.contentRevision, p.colorRevision, p.colorProjectionVersion, p.colorStatus
+       FROM main.post p
+       LEFT JOIN main.postBody b ON b.id = p.id
+       WHERE p.id = ?
+       LIMIT 1`,
+      [slug],
+    );
   },
-);
+});
 
-export const postEditorFacetOptionsQuery = defineQuery(
-  "postEditorFacetOptions",
-  (raw) => z.object({}).parse(raw),
-  (_args, ctx: QueryContext) => {
-    let query = q.postFacet;
-    if (!canPublish(ctx.user)) {
-      query = query.where.id("__denied_a__").where.id("__denied_b__");
-    }
-    return query
-      .orderBy("facet", "asc")
-      .orderBy("value", "asc")
-      .orderBy("id", "asc")
-      .limit(2_000)
-      .select("facet", "value");
+export const postEditorFacetOptionsQuery = defineSqlQuery({
+  name: "postEditorFacetOptions",
+  tables: ["postFacet"],
+  empty: [] as PostEditorFacetOptionRow[],
+  parseArgs: (raw) => z.object({}).parse(raw),
+  run: (runner) => {
+    if (!runner.admin) return Promise.resolve([]);
+    return runner.query<PostEditorFacetOptionRow>(
+      `SELECT facet, value
+       FROM main.postFacet
+       ORDER BY facet ASC, value ASC, id ASC
+       LIMIT 2000`,
+    );
   },
-);
+});
 
-export const postEditorMetadataOptionsQuery = defineQuery(
-  "postEditorMetadataOptions",
-  (raw) => z.object({}).parse(raw),
-  (_args, ctx: QueryContext) => {
-    let query = q.post;
-    if (!canPublish(ctx.user)) {
-      query = query.where.id("__denied_a__").where.id("__denied_b__");
-    }
-    return query
-      .orderBy("id", "asc")
-      .limit(1_000)
-      .select("form", "kind");
+export const postEditorMetadataOptionsQuery = defineSqlQuery({
+  name: "postEditorMetadataOptions",
+  tables: ["post"],
+  empty: [] as PostEditorMetadataOptionRow[],
+  parseArgs: (raw) => z.object({}).parse(raw),
+  run: (runner) => {
+    if (!runner.admin) return Promise.resolve([]);
+    return runner.query<PostEditorMetadataOptionRow>(
+      `SELECT form, kind
+       FROM main.post
+       ORDER BY id ASC
+       LIMIT 1000`,
+    );
   },
-);
+});

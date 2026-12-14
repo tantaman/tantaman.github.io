@@ -1,38 +1,42 @@
-// Co-located with the post-detail view. Holds the detail SELECTION (`PostDetailFragment`) AND the named
-// root query that fetches one post by slug on demand (`postQuery`). React-free.
-//
-// Unlike the index card, the detail fragment DOES select `html` (the pre-rendered article body) plus the
-// full frontmatter facets, so a single narrow by-id read hydrates the whole page.
+// Co-located with the post-detail view. Joins `main.post` with vertically partitioned `main.postBody`
+// on demand by slug so index listings never load rendered article HTML.
 
-import { defineFragment, defineQuery } from "@rindle/client";
-import type { FragmentRef } from "@rindle/client";
 import { z } from "zod";
 
-import { post, q } from "../../shared/app-def.ts";
+import { defineSqlQuery } from "../db/types.ts";
 
-/** What the POST VIEW renders: the chrome (title, date, facets) plus the rendered `html`.
- *  `tags`/`concern`/`author` are JSON strings (see the migration); the view parses them. */
-export const PostDetailFragment = defineFragment(post, (p) =>
-  p.select(
-    "id",
-    "title",
-    "date",
-    "publishedAt",
-    "description",
-    "tags",
-    "concern",
-    "author",
-    "form",
-    "kind",
-    "html",
-  ),
-);
-export type PostDetailRef = FragmentRef<typeof PostDetailFragment>;
+export interface PostDetailRow {
+  id: string;
+  title: string;
+  date: string;
+  publishedAt: number;
+  description: string | null;
+  tags: string;
+  concern: string;
+  author: string;
+  form: string | null;
+  kind: string | null;
+  html: string;
+}
 
-/** The post view's only arg: a slug (the post's `id` / URL path segment). */
+export type PostDetailRef = PostDetailRow;
+
 const slugArgs = z.string().max(200);
 
-/** A single post resolved by slug, with its rendered body (`PostDetailFragment`). */
-export const postQuery = defineQuery("post", (raw) => slugArgs.parse(raw), (slug) =>
-  q.post.where.id(slug).include(PostDetailFragment).one(),
-);
+/** A single post resolved by slug, with its pre-rendered HTML body. */
+export const postQuery = defineSqlQuery({
+  name: "post",
+  tables: ["post", "postBody"],
+  empty: null as PostDetailRow | null,
+  parseArgs: (raw) => slugArgs.parse(raw),
+  run: (runner, slug) =>
+    runner.queryOne<PostDetailRow>(
+      `SELECT p.id, p.title, p.date, p.publishedAt, p.description, p.tags, p.concern,
+              p.author, p.form, p.kind, COALESCE(b.html, '') AS html
+       FROM main.post p
+       LEFT JOIN main.postBody b ON b.id = p.id
+       WHERE p.id = ?
+       LIMIT 1`,
+      [slug],
+    ),
+});

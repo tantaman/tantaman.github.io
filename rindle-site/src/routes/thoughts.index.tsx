@@ -8,12 +8,11 @@ import {
 } from "../components/ThoughtCard.queries.ts";
 import { ThoughtComposer } from "../components/ThoughtComposer.tsx";
 import { useThoughtsFeed } from "../components/ThoughtsFeed.tsx";
-import { currentQueryContext } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
+import { db } from "../db/tanstack.ts";
 
 export const Route = createFileRoute("/thoughts/")({
-  loader: rindle.loader({
-    query: () => thoughtsQuery({ limit: THOUGHTS_PAGE_SIZE }, currentQueryContext()),
+  loader: db.loader({
+    query: () => thoughtsQuery({ limit: THOUGHTS_PAGE_SIZE }),
   }),
   component: ThoughtsIndex,
 });

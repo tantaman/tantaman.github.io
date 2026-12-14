@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
-import type { ResultType } from "@rindle/react";
 
-import { app, currentQueryContext } from "../rindle-client.ts";
+import { app } from "../db/client.ts";
+import { useSqlQuery } from "../db/react.tsx";
+import type { QueryStatus } from "../db/types.ts";
 import { normalizeMovieTitle } from "../../shared/thought-enrichments.ts";
 import { AddToCollection } from "./AddToCollection.tsx";
 import { MediaArt, MediaCard } from "./MediaCard.tsx";
@@ -34,7 +34,7 @@ interface LaneFrameProps {
   title: string;
   description: string;
   count: number;
-  status: ResultType;
+  status: QueryStatus;
   hasMore: boolean;
   loadMore: () => void;
   children: ReactNode;
@@ -109,7 +109,7 @@ function Description({ children }: { children: string | null }) {
 export function ProjectsEnrichmentView() {
   const { isAdmin } = useThoughtsFeed();
   const { limit, loadMore } = useLimit();
-  const [allRows, { status }] = useRoot(thoughtProjectsQuery, { limit }, currentQueryContext());
+  const [allRows, { status }] = useSqlQuery(thoughtProjectsQuery, { limit });
   const rows = allRows.slice(0, limit) as readonly ProjectEnrichmentRow[];
 
   function setStatus(row: ProjectEnrichmentRow, next: "active" | "archived") {
@@ -149,7 +149,7 @@ export function TasksEnrichmentView() {
   const { limit, loadMore } = useLimit();
   const [showCompleted, setShowCompleted] = useState(false);
   const [showDeprioritized, setShowDeprioritized] = useState(false);
-  const [allRows, { status }] = useRoot(thoughtTasksQuery, { limit }, currentQueryContext());
+  const [allRows, { status }] = useSqlQuery(thoughtTasksQuery, { limit });
   const windowRows = allRows.slice(0, limit) as readonly TaskEnrichmentRow[];
   const rows = windowRows.filter((row) =>
     (showCompleted || row.completedAt === null) &&
@@ -191,7 +191,7 @@ export function QuestionsEnrichmentView() {
   const { isAdmin } = useThoughtsFeed();
   const { limit, loadMore } = useLimit();
   const [showAnswered, setShowAnswered] = useState(false);
-  const [allRows, { status }] = useRoot(thoughtQuestionsQuery, { limit }, currentQueryContext());
+  const [allRows, { status }] = useSqlQuery(thoughtQuestionsQuery, { limit });
   const windowRows = allRows.slice(0, limit) as readonly QuestionEnrichmentRow[];
   const rows = showAnswered ? windowRows : windowRows.filter((row) => row.answeredAt === null);
   return (
@@ -228,7 +228,7 @@ const EVENT_TIME = new Intl.DateTimeFormat("en-US", {
 export function EventsEnrichmentView() {
   const { isAdmin } = useThoughtsFeed();
   const { limit, loadMore } = useLimit();
-  const [allRows, { status }] = useRoot(thoughtEventsQuery, { limit }, currentQueryContext());
+  const [allRows, { status }] = useSqlQuery(thoughtEventsQuery, { limit });
   const rows = allRows.slice(0, limit) as readonly EventEnrichmentRow[];
   return (
     <LaneFrame code="#e" title="Events" description="Dates parsed at capture time from today, tomorrow, weekdays, or calendar dates." count={rows.length} status={status} hasMore={allRows.length > limit} loadMore={loadMore}>
@@ -251,7 +251,7 @@ export function EventsEnrichmentView() {
 export function LocationsEnrichmentView() {
   const { isAdmin } = useThoughtsFeed();
   const { limit, loadMore } = useLimit();
-  const [allRows, { status }] = useRoot(thoughtLocationsQuery, { limit }, currentQueryContext());
+  const [allRows, { status }] = useSqlQuery(thoughtLocationsQuery, { limit });
   const rows = allRows.slice(0, limit) as readonly LocationEnrichmentRow[];
   return (
     <LaneFrame code="#l" title="Locations" description="Place captures resolved by the server when Mapbox is configured; unresolved names remain useful and searchable." count={rows.length} status={status} hasMore={allRows.length > limit} loadMore={loadMore}>
@@ -293,7 +293,7 @@ function firstMentionDescription(mentions: readonly unknown[]): string | null {
 export function BooksEnrichmentView() {
   const { isAdmin } = useThoughtsFeed();
   const { limit, loadMore } = useLimit();
-  const [allRows, { status }] = useRoot(thoughtBooksQuery, { limit }, currentQueryContext());
+  const [allRows, { status }] = useSqlQuery(thoughtBooksQuery, { limit });
   const rows = allRows.slice(0, limit) as readonly BookEnrichmentRow[];
   return (
     <LaneFrame code="#b" title="Books" description="Reading captures enriched through Open Library, while each mention retains its own notes." count={rows.length} status={status} hasMore={allRows.length > limit} loadMore={loadMore}>
@@ -305,7 +305,7 @@ export function BooksEnrichmentView() {
 export function MoviesEnrichmentView() {
   const { isAdmin } = useThoughtsFeed();
   const { limit, loadMore } = useLimit();
-  const [allRows, { status }] = useRoot(thoughtMoviesQuery, { limit }, currentQueryContext());
+  const [allRows, { status }] = useSqlQuery(thoughtMoviesQuery, { limit });
   const rows = allRows.slice(0, limit) as readonly MovieEnrichmentRow[];
   return (
     <LaneFrame code="#m" title="Movies" description="Deduplicated movie mentions with optional TMDB posters, release years, and ratings." count={rows.length} status={status} hasMore={allRows.length > limit} loadMore={loadMore}>
@@ -393,7 +393,7 @@ function MovieCard({ row, editable }: { row: MovieEnrichmentRow; editable: boole
 export function AlbumsEnrichmentView() {
   const { isAdmin } = useThoughtsFeed();
   const { limit, loadMore } = useLimit();
-  const [allRows, { status }] = useRoot(thoughtAlbumsQuery, { limit }, currentQueryContext());
+  const [allRows, { status }] = useSqlQuery(thoughtAlbumsQuery, { limit });
   const rows = allRows.slice(0, limit) as readonly AlbumEnrichmentRow[];
   return (
     <LaneFrame code="#a" title="Music" description="Deduplicated album captures enriched through Apple Music with artwork, artist, year, and genre." count={rows.length} status={status} hasMore={allRows.length > limit} loadMore={loadMore}>

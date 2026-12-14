@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { useRoot } from "@rindle/react";
 
 import type { ExploreNodeRow, ExploreSessionRow } from "../../schema.local.ts";
+import { useSqlQuery } from "../../db/react.tsx";
 import { formatDate } from "../../lib/format.ts";
 import { pasteDate } from "../../lib/paste.ts";
 import { formatThoughtTime, thoughtEpochMs } from "../../lib/thoughts.ts";
-import { currentQueryContext } from "../../rindle-client.ts";
 import {
   searchPastesQuery,
   searchPostsQuery,
@@ -89,10 +88,9 @@ export function ExplorePanel({
   useEffect(() => setTitle(activeSession?.title ?? ""), [activeSession?.id, activeSession?.title]);
 
   const args = { search: debouncedQuery, limit: SEARCH_LIMIT };
-  const context = currentQueryContext();
-  const [posts, postState] = useRoot(searchPostsQuery, args);
-  const [thoughts, thoughtState] = useRoot(searchThoughtsQuery, args, context);
-  const [pastes, pasteState] = useRoot(searchPastesQuery, args, context);
+  const [posts, postState] = useSqlQuery(searchPostsQuery, args);
+  const [thoughts, thoughtState] = useSqlQuery(searchThoughtsQuery, args);
+  const [pastes, pasteState] = useSqlQuery(searchPastesQuery, args);
   const results = useMemo<ExploreItem[]>(() => {
     if (!debouncedQuery) return [];
     const items: ExploreItem[] = [
@@ -254,7 +252,7 @@ export function ExplorePanel({
 
       <p className="explore-status" aria-live="polite">{status}</p>
       <footer className="explore-panel-foot">
-        Drafts stay in this browser. Content remains live from Rindle.
+        Drafts stay in this browser. Content stays local in SQLite.
       </footer>
     </aside>
   );

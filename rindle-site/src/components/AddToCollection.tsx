@@ -16,10 +16,10 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { useRoot } from "@rindle/react";
 import { ulid } from "ulid";
 
-import { app, currentQueryContext } from "../rindle-client.ts";
+import { app } from "../db/client.ts";
+import { useSqlQuery } from "../db/react.tsx";
 import type { ItemKind } from "../../shared/item-kinds.ts";
 import {
   FRAMINGS_LIMIT,
@@ -88,8 +88,8 @@ function AddToCollectionPopover({
   const [active, setActive] = useState(0);
   const wrapRef = useRef<HTMLSpanElement>(null);
 
-  const [framingRows] = useRoot(framingsQuery, { limit: FRAMINGS_LIMIT }, currentQueryContext());
-  const [memberRows] = useRoot(itemCollectionsQuery, { itemType: kind, itemId }, currentQueryContext());
+  const [framingRows] = useSqlQuery(framingsQuery, { limit: FRAMINGS_LIMIT });
+  const [memberRows] = useSqlQuery(itemCollectionsQuery, { itemType: kind, itemId });
 
   const placed = useMemo(
     () => new Set((memberRows as readonly ItemCollectionsRow[]).map((row) => row.framingId)),
@@ -122,7 +122,7 @@ function AddToCollectionPopover({
   const addTo = useCallback((framingId: string) => {
     const now = Date.now();
     const { x, y } = scatter();
-    app.mutate.addFramingNode({
+    return app.mutate.addFramingNode({
       node: {
         id: ulid(),
         framingId,
@@ -139,11 +139,11 @@ function AddToCollectionPopover({
     });
   }, [itemId, kind]);
 
-  const createAndAdd = useCallback((name: string) => {
+  const createAndAdd = useCallback(async (name: string) => {
     const now = Date.now();
     const framingId = ulid();
     // Minted from here, a collection is a pile until its author says otherwise.
-    app.mutate.createFraming({
+    await app.mutate.createFraming({
       framing: {
         id: framingId,
         name,
@@ -154,7 +154,7 @@ function AddToCollectionPopover({
         updatedAt: now,
       },
     });
-    addTo(framingId);
+    await addTo(framingId);
     setQuery("");
   }, [addTo, defaultPrivate]);
 

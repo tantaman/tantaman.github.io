@@ -3,15 +3,13 @@
 // new server subscription.
 
 import { Link } from "@tanstack/react-router";
-import { useFragment } from "@rindle/react";
 
 import { parseList } from "../lib/format.ts";
 import { Pills } from "./Pills.tsx";
-import { PostCardFragment } from "./PostCard.queries.ts";
 import type { PostCardRef } from "./PostCard.queries.ts";
 
 export function PostCard({ post }: { post: PostCardRef }) {
-  const data = useFragment(PostCardFragment, post);
+  const data = post;
   if (!data) return null;
 
   const authors = parseList(data.author);

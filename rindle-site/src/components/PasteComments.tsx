@@ -12,11 +12,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 import { ulid } from "ulid";
 
 import { commentAuthorName } from "../../shared/auth.ts";
 import { authClient } from "../auth-client.ts";
+import { app } from "../db/client.ts";
+import { useSqlQuery } from "../db/react.tsx";
 import { formatThoughtTime, thoughtDateTime } from "../lib/thoughts.ts";
 import { useHydrated } from "../lib/hydration.ts";
 import {
@@ -28,7 +29,6 @@ import {
   type TextAnchor,
 } from "../lib/text-anchor.ts";
 import { useTextAnchors, type LocatedAnchor } from "../lib/use-text-anchors.ts";
-import { app } from "../rindle-client.ts";
 import {
   PASTE_COMMENTS_MAX_LIMIT,
   PASTE_COMMENTS_PAGE_SIZE,
@@ -92,7 +92,7 @@ function CommentComposer({
   const [error, setError] = useState<string | null>(null);
   const hintId = useId();
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting) return;
     const trimmed = body.trim();
@@ -105,7 +105,7 @@ function CommentComposer({
     setError(null);
     try {
       const id = ulid();
-      app.mutate.createPasteComment({
+      await app.mutate.createPasteComment({
         comment: {
           id,
           pasteId,
@@ -409,7 +409,7 @@ export function PasteComments({
   anchorable: boolean;
 }) {
   const [limit, setLimit] = useState(PASTE_COMMENTS_PAGE_SIZE);
-  const [allComments, { status }] = useRoot(pasteCommentsQuery, { pasteId, limit });
+  const [allComments, { status }] = useSqlQuery(pasteCommentsQuery, { pasteId, limit });
   const visibleComments = allComments.slice(0, limit);
   const renderedRef = useRef({ pasteId, comments: visibleComments });
   const { data: session } = authClient.useSession();

@@ -1,28 +1,21 @@
-// The blog list, hoisted to a React context so the `_shell` layout route can OWN the one
-// `postsQuery` subscription and children can read it.
-//
-// Why a context instead of each route calling `useRoot` itself: Rindle evicts a local IVM view when
-// its LAST subscriber unmounts (@rindle/react useRootRefData — "eviction-on-release still drops a cold
-// view; a release TTL … is future work"). If the index route were the sole lease-holder, opening a
-// post would unmount it, evict the list, and Back would re-materialize cold — a loading flash and a
-// scroll-restoration race. The `_shell` layout stays MATCHED while a post is open, so holding the
-// subscription here keeps the view warm; Back renders synchronous rows.
+// The blog list, hoisted to a React context so the `_shell` layout route keeps the index window
+// warm across list↔post navigation so Back renders synchronously with restored scroll.
 
 import { createContext, useContext } from "react";
 import type { ReactNode } from "react";
-import { useRoot } from "@rindle/react";
 
-import { PostCardFragment, featuredPostsQuery, postsQuery } from "./PostCard.queries.ts";
+import { useSqlQuery } from "../db/react.tsx";
+import { featuredPostsQuery, postsQuery } from "./PostCard.queries.ts";
 
-/** Subscribe to the newest-first posts list (card fragment refs + a load status). Call ONCE, in the
- *  layout route, so there's a single continuously-mounted lease-holder. */
+/** Subscribe to the newest-first posts list. Call ONCE, in the layout route, so it stays warm across
+ *  list↔post navigation. */
 export function usePostsListRoot(limit: number) {
-  return useRoot(postsQuery, { limit }, PostCardFragment);
+  return useSqlQuery(postsQuery, { limit });
 }
 
-/** Keep the fixed three-post featured window alongside the main list lease. */
+/** Keep the fixed three-post featured window alongside the main list. */
 export function useFeaturedPostsRoot() {
-  return useRoot(featuredPostsQuery, {}, PostCardFragment);
+  return useSqlQuery(featuredPostsQuery, {});
 }
 
 type PostsListRoot = ReturnType<typeof usePostsListRoot>;

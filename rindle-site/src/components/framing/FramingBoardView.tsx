@@ -1,7 +1,7 @@
 import { useCallback, useState, type CSSProperties, type DragEvent as ReactDragEvent } from "react";
 import { Link } from "@tanstack/react-router";
 
-import { app } from "../../rindle-client.ts";
+import { app } from "../../db/client.ts";
 import { parseList } from "../../lib/format.ts";
 import { renderThoughtMarkdown } from "../../lib/thoughts.ts";
 import { attachmentPreviewUrl, isPreviewableImage } from "../../lib/attachments.ts";

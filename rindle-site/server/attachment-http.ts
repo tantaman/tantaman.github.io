@@ -1,15 +1,14 @@
 // Authorized access to thought and paste attachments. Authored file bytes land in R2 before their metadata
-// enters the shared create/edit mutation; reads still require a visible Rindle metadata row. Keys
+// enters the shared create/edit mutation; reads still require a visible database metadata row. Keys
 // that exist in the bucket but are not referenced by a visible thought or paste remain inaccessible.
 //
 // Any file type is accepted. Only verified images and videos are served inline (`?preview=1`);
 // everything else goes out as a download with `nosniff`, so a stored type can never turn an
 // attachment into a page on this origin.
 
-import { createSqlClient } from "@rindle/sql-client";
 import { MAX_ATTACHMENT_BYTES } from "../shared/attachment-limits.ts";
 
-import { resolveRindle } from "./app-api.ts";
+import { withServerRead } from "./db/server-db.ts";
 import { resolveSessionIdentity } from "./session.ts";
 import { attachmentRange } from "./attachment-range.ts";
 import { loadAttachmentBucket as loadBucket, localStorageEnabled, localAttachmentPath } from "./attachment-storage.ts";
@@ -90,34 +89,52 @@ function dispositionFileName(fileName: string): string {
 }
 
 async function loadMetadata(storageKey: string): Promise<AttachmentMetadata | null> {
-  const rindle = resolveRindle(process.env);
-  const sql = createSqlClient({ url: rindle.url, authToken: rindle.token });
-  const { results } = await sql.batch(
-    [
-      {
-        sql: `SELECT attachment."mediaType", attachment."fileName", thought."private"
-              FROM "thoughtAttachment" AS attachment
-              JOIN "thought" AS thought ON thought."id" = attachment."thoughtId"
-              WHERE attachment."storageKey" = ?
-              UNION ALL
-              SELECT attachment."mediaType", attachment."fileName", 0
-              FROM "pasteAttachment" AS attachment
-              JOIN "paste" AS paste ON paste."id" = attachment."pasteId"
-              WHERE attachment."storageKey" = ?
-              LIMIT 1`,
-        args: [storageKey, storageKey],
-        wantRows: true,
-      },
-    ],
-    { consistency: "strong" },
+  return withServerRead(
+    async (db) => {
+      const pubThought = await db.queryOne<{ mediaType: string; fileName: string }>(
+        `SELECT a.mediaType, a.fileName
+         FROM main.thoughtAttachment a
+         JOIN main.thought t ON t.id = a.thoughtId
+         WHERE a.storageKey = ?
+         LIMIT 1`,
+        [storageKey],
+      );
+      if (pubThought) return { ...pubThought, private: false };
+
+      const privThought = await db.queryOne<{ mediaType: string; fileName: string }>(
+        `SELECT a.mediaType, a.fileName
+         FROM priv.thoughtAttachment a
+         JOIN priv.thought t ON t.id = a.thoughtId
+         WHERE a.storageKey = ?
+         LIMIT 1`,
+        [storageKey],
+      );
+      if (privThought) return { ...privThought, private: true };
+
+      const pubPaste = await db.queryOne<{ mediaType: string; fileName: string }>(
+        `SELECT a.mediaType, a.fileName
+         FROM main.pasteAttachment a
+         JOIN main.paste p ON p.id = a.pasteId
+         WHERE a.storageKey = ?
+         LIMIT 1`,
+        [storageKey],
+      );
+      if (pubPaste) return { ...pubPaste, private: false };
+
+      const privPaste = await db.queryOne<{ mediaType: string; fileName: string }>(
+        `SELECT a.mediaType, a.fileName
+         FROM priv.pasteAttachment a
+         JOIN priv.paste p ON p.id = a.pasteId
+         WHERE a.storageKey = ?
+         LIMIT 1`,
+        [storageKey],
+      );
+      if (privPaste) return { ...privPaste, private: false };
+
+      return null;
+    },
+    { includePrivate: true },
   );
-  const row = results[0]?.rows[0];
-  if (!row) return null;
-  return {
-    mediaType: String(row[0]),
-    fileName: String(row[1]),
-    private: Number(row[2]) === 1,
-  };
 }
 
 async function putAttachment(

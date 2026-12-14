@@ -8,30 +8,12 @@ importers:
 
   .:
     dependencies:
-      '@rindle/api-server':
-        specifier: 0.10.1
-        version: 0.10.1
-      '@rindle/client':
-        specifier: 0.10.1
-        version: 0.10.1
-      '@rindle/optimistic':
-        specifier: 0.10.1
-        version: 0.10.1
-      '@rindle/react':
-        specifier: 0.10.1
-        version: 0.10.1(react@19.2.7)
-      '@rindle/tanstack':
-        specifier: 0.10.1
-        version: 0.10.1(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(react@19.2.7)
-      '@rindle/wasm':
-        specifier: 0.10.1
-        version: 0.10.1
       '@tanstack/react-router':
-        specifier: latest
+        specifier: 1.170.23
         version: 1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@tanstack/react-start':
-        specifier: latest
-        version: 1.168.40(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
+        specifier: 1.168.40
+        version: 1.168.40(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
       '@tiptap/extension-image':
         specifier: ^3.28.0
         version: 3.28.0(@tiptap/core@3.28.0(@tiptap/pm@3.28.0))
@@ -55,7 +37,7 @@ importers:
         version: 12.10.2(@types/react@19.2.17)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       better-auth:
         specifier: ^1.6.23
-        version: 1.6.23(@cloudflare/workers-types@5.20260719.1)(@tanstack/react-start@1.168.40(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)))(better-sqlite3@12.11.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+        version: 1.6.23(@cloudflare/workers-types@5.20260719.1)(@tanstack/react-start@1.168.40(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)))(better-sqlite3@12.11.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       better-sqlite3:
         specifier: ^12.11.1
         version: 12.11.1
@@ -81,24 +63,12 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20260719.1
         version: 5.20260719.1
-      '@rindle/cli':
-        specifier: 0.10.1
-        version: 0.10.1
-      '@rindle/devtools':
-        specifier: 0.10.1
-        version: 0.10.1
-      '@rindle/react-devtools':
-        specifier: 0.10.1
-        version: 0.10.1(react@19.2.7)
-      '@rindle/sql-client':
-        specifier: 0.10.1
-        version: 0.10.1
       '@tanstack/router-cli':
         specifier: ^1.167.17
-        version: 1.167.21(supports-color@10.2.2)
+        version: 1.167.21
       '@tanstack/router-plugin':
         specifier: ^1.168.18
-        version: 1.168.23(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
+        version: 1.168.23(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
       '@types/better-sqlite3':
         specifier: ^7.6.13
         version: 7.6.13
@@ -730,105 +700,6 @@ packages:
 
   '@poppinss/exception@1.2.3':
     resolution: {integrity: sha512-dCED+QRChTVatE9ibtoaxc+WkdzOSjYTKi/+uacHWIsfodVfpsueo3+DKpgU5Px8qXjgmXkSvhXvSCz3fnP9lw==}
-
-  '@rindle/api-server@0.10.1':
-    resolution: {integrity: sha512-qVaY6xUkiaUv1fLrRcF20s1Fmr3yQAtcFsGvKIgxAeMU7+aDIPWs89NfLUF06wFQJUMB8CDNV/IsDDjIu1ifSg==}
-
-  '@rindle/cli-darwin-arm64@0.10.1':
-    resolution: {integrity: sha512-6kLHS5pGLHIo/VVhxRex23wl9qoWT7laEw5W/UGvI2IjxKXKHT9c3rUhxkWxQGBpAbt2gNW2x7y1dSM2aJs4Sw==}
-    engines: {node: '>=22'}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@rindle/cli-darwin-x64@0.10.1':
-    resolution: {integrity: sha512-5rpbedkl4GmCEM1HFCH2Beulbovp9u5Fm+SkCyfx9Cs/gTxhkyvySPk74PJHsAcnXxhgh7jI9wv9KnG1mI2yhQ==}
-    engines: {node: '>=22'}
-    cpu: [x64]
-    os: [darwin]
-
-  '@rindle/cli-linux-arm64-gnu@0.10.1':
-    resolution: {integrity: sha512-8V/6EH0GFHik6VohkGlOh6a4XTj5GpUluXCWY/wNrgCV0Y9mV/9+HcAg6pDlam0zgoO4FtQze9ftRR4ikxCMUw==}
-    engines: {node: '>=22'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [glibc]
-
-  '@rindle/cli-linux-arm64-musl@0.10.1':
-    resolution: {integrity: sha512-9g15WlSsAuHy3N/Q2Ix8cfVpgPCDH2C5TWP1sdBYnuaozu897vZpvEcSID00DYN+r5hqK34fJCybRK9jDMOziw==}
-    engines: {node: '>=22'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
-  '@rindle/cli-linux-x64-gnu@0.10.1':
-    resolution: {integrity: sha512-jhRy533tlORrNwtzmLor2UELmaGeUGzgaiOB4BnVif+oYnhXi+gjanwVO42Mj05JGqLYaEzZsAELytQy1goX+g==}
-    engines: {node: '>=22'}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
-
-  '@rindle/cli-linux-x64-musl@0.10.1':
-    resolution: {integrity: sha512-3apS/izS2j2aPpFrIch6kDKEbQWIPzpbjVtb2J4ADrS5A1HKSmdZZqTcwmh/yFtBD9RGH6bES7Q6T4WqjRdNIg==}
-    engines: {node: '>=22'}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
-
-  '@rindle/cli@0.10.1':
-    resolution: {integrity: sha512-VLxLwZgWo9pxzgAyEz9YvXbqoQYx5x3wFvA3Rc0gS5sugWouV5AJy1IhO5hpmDJgBqk7uT7tE8SOAnXBhgzfJg==}
-    engines: {node: '>=22'}
-    hasBin: true
-
-  '@rindle/client@0.10.1':
-    resolution: {integrity: sha512-oF4pzneIAyg4p/vsMgkiSiEv0S6/dJI/3SE2Ek5jJBnL8KnrkbTDcM6CdsW5Hm7jk3hvLSMrCptwvR5yvFJUbQ==}
-
-  '@rindle/daemon-client@0.10.1':
-    resolution: {integrity: sha512-2c9VvazckmgU2CJPhiMIV0EeONJhx1Fb7gjohTQuj2KMTLlMZ3WDFbzNT1IuQEj1n3PYupun4PM794LZLddm+Q==}
-
-  '@rindle/devtools@0.10.1':
-    resolution: {integrity: sha512-s1VLQGb6a8ovQ/t5XRVWc/px86cOYRHYirAFRGTD96v0idfTXK+6R6QwxmoyTsVE9EKvyZ9ErwFxKFwTikejtg==}
-
-  '@rindle/normalized@0.10.1':
-    resolution: {integrity: sha512-hse4BYqMrzOza6CTOyjyIKo5zyIluJlNs7CvEvvxzMmZdETZgvHRRDay9IO2R8eOYlMVdNfT/yuiR7Oq7+yH4g==}
-
-  '@rindle/optimistic@0.10.1':
-    resolution: {integrity: sha512-jptaxX944ziLJqgSWHkxYZQvNVqhhhEtjC9RXyclgUwsLKrTYG9SOqZ3q/SsCFsRz/HUYKhBw1RxZB3LDH03ug==}
-
-  '@rindle/query-compiler@0.10.1':
-    resolution: {integrity: sha512-4BGfjI2DchkQxtHqy3QNfZc3/CdR32Q4hL+oC8nxqULXFF/8Pg64w1QDqxVA6S8s+UcLsXIV3UaieVc+HIt2rw==}
-
-  '@rindle/react-devtools@0.10.1':
-    resolution: {integrity: sha512-RMTd5Dh1/PJjocCsH3uPfjq7PpPa3aeYAof2AEh1AqL4jdhFtO0lF47257zUSIpfxwwz9vX4dJx9UOEOPlZRRw==}
-    peerDependencies:
-      react: '>=18.0.0'
-
-  '@rindle/react@0.10.1':
-    resolution: {integrity: sha512-3LmXfrlxNOwHbA5hm1EZqtK3lpHuWULcgg6K2E+B6OMXmgHbGQz1Ua1xkPYieqNxBz0T2MT9albX/UwR31+F7Q==}
-    peerDependencies:
-      react: '>=18.0.0'
-
-  '@rindle/remote@0.10.1':
-    resolution: {integrity: sha512-gV02Zvjgf4IltShb4X1JUQDuMhT4FcFBvWvLIrU5Jx4DiBvI9kM1/M1emHpvEoxFE/gGsnuUC08ocnUHdbQF6Q==}
-
-  '@rindle/room@0.10.1':
-    resolution: {integrity: sha512-/16a+6H7paLiFXcFV2g2RTvPQl5rKOMul2lcXBrZ5qrnjqC3cYFxizkT7gE8YUGi/+et8Ll0oDrnnXDwNqHgyA==}
-
-  '@rindle/sql-client@0.10.1':
-    resolution: {integrity: sha512-4FXX8gPIszC+Gs/PV3yX4jI8XAWsDnZbr45g+BVXPyZie4i1Ep4U1rKvatmPzF7QtMOz0en2zhRVPTMzaogRyg==}
-    peerDependencies:
-      drizzle-orm: 0.44.7
-    peerDependenciesMeta:
-      drizzle-orm:
-        optional: true
-
-  '@rindle/tanstack@0.10.1':
-    resolution: {integrity: sha512-2ENriDlOgUrf1yi750kenyavg+qAFGfGd4intNIoUwhyJcb5ZxRfq0H5aYfU90yaXnTHEMGIMUYu2gQDACZn6A==}
-    peerDependencies:
-      '@tanstack/react-router': '>=1.167.0'
-      react: '>=18.0.0'
-
-  '@rindle/wasm@0.10.1':
-    resolution: {integrity: sha512-9rAapevpXaBO7750WxdFf56pofruyieN4Zz7vQdqhcuzjm/JhhxZBxvAwfTntElEPUVHBPBAlBp/kDjJVdInGw==}
 
   '@rolldown/binding-android-arm64@1.1.5':
     resolution: {integrity: sha512-lZg8fqIv2v7FF237bwMgzGZEJvGL79/s5knJ/i6FmsGF4XXlzccZ4jb+TrFIxtSSxFtIpdsgrPZeMk1I9AFcyQ==}
@@ -2258,18 +2129,6 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.21.1:
-    resolution: {integrity: sha512-+0NTnW77fFN/DjQi6k/Sq/Yvk4Sgajw7urW8V+asjXnRgDs9gyGkdb7EzgfhA4goXsRIZKE28fzIXBHEzhuiWw==}
-    engines: {node: '>=10.0.0'}
-    peerDependencies:
-      bufferutil: ^4.0.1
-      utf-8-validate: '>=5.0.2'
-    peerDependenciesMeta:
-      bufferutil:
-        optional: true
-      utf-8-validate:
-        optional: true
-
   xmlbuilder2@4.0.3:
     resolution: {integrity: sha512-bx8Q1STctnNaaDymWnkfQLKofs0mGNN7rLLapJlGuV3VlvegD7Ls4ggMjE3aUSWItCCzU0PEv45lI87iSigiCA==}
     engines: {node: '>=20.0'}
@@ -2329,20 +2188,20 @@ snapshots:
 
   '@babel/compat-data@7.29.7': {}
 
-  '@babel/core@7.29.7(supports-color@10.2.2)':
+  '@babel/core@7.29.7':
     dependencies:
       '@babel/code-frame': 7.29.7
       '@babel/generator': 7.29.7
       '@babel/helper-compilation-targets': 7.29.7
-      '@babel/helper-module-transforms': 7.29.7(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2)
+      '@babel/helper-module-transforms': 7.29.7(@babel/core@7.29.7)
       '@babel/helpers': 7.29.7
       '@babel/parser': 7.29.7
       '@babel/template': 7.29.7
-      '@babel/traverse': 7.29.7(supports-color@10.2.2)
+      '@babel/traverse': 7.29.7
       '@babel/types': 7.29.7
       '@jridgewell/remapping': 2.3.5
       convert-source-map: 2.0.0
-      debug: 4.4.3(supports-color@10.2.2)
+      debug: 4.4.3
       gensync: 1.0.0-beta.2
       json5: 2.2.3
       semver: 6.3.1
@@ -2367,19 +2226,19 @@ snapshots:
 
   '@babel/helper-globals@7.29.7': {}
 
-  '@babel/helper-module-imports@7.29.7(supports-color@10.2.2)':
+  '@babel/helper-module-imports@7.29.7':
     dependencies:
-      '@babel/traverse': 7.29.7(supports-color@10.2.2)
+      '@babel/traverse': 7.29.7
       '@babel/types': 7.29.7
     transitivePeerDependencies:
       - supports-color
 
-  '@babel/helper-module-transforms@7.29.7(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2)':
+  '@babel/helper-module-transforms@7.29.7(@babel/core@7.29.7)':
     dependencies:
-      '@babel/core': 7.29.7(supports-color@10.2.2)
-      '@babel/helper-module-imports': 7.29.7(supports-color@10.2.2)
+      '@babel/core': 7.29.7
+      '@babel/helper-module-imports': 7.29.7
       '@babel/helper-validator-identifier': 7.29.7
-      '@babel/traverse': 7.29.7(supports-color@10.2.2)
+      '@babel/traverse': 7.29.7
     transitivePeerDependencies:
       - supports-color
 
@@ -2404,7 +2263,7 @@ snapshots:
       '@babel/parser': 7.29.7
       '@babel/types': 7.29.7
 
-  '@babel/traverse@7.29.7(supports-color@10.2.2)':
+  '@babel/traverse@7.29.7':
     dependencies:
       '@babel/code-frame': 7.29.7
       '@babel/generator': 7.29.7
@@ -2412,7 +2271,7 @@ snapshots:
       '@babel/parser': 7.29.7
       '@babel/template': 7.29.7
       '@babel/types': 7.29.7
-      debug: 4.4.3(supports-color@10.2.2)
+      debug: 4.4.3
     transitivePeerDependencies:
       - supports-color
 
@@ -2788,105 +2647,6 @@ snapshots:
 
   '@poppinss/exception@1.2.3': {}
 
-  '@rindle/api-server@0.10.1':
-    dependencies:
-      '@rindle/client': 0.10.1
-      '@rindle/daemon-client': 0.10.1
-      '@rindle/query-compiler': 0.10.1
-      '@rindle/sql-client': 0.10.1
-    optionalDependencies:
-      '@rindle/room': 0.10.1
-    transitivePeerDependencies:
-      - bufferutil
-      - drizzle-orm
-      - utf-8-validate
-
-  '@rindle/cli-darwin-arm64@0.10.1':
-    optional: true
-
-  '@rindle/cli-darwin-x64@0.10.1':
-    optional: true
-
-  '@rindle/cli-linux-arm64-gnu@0.10.1':
-    optional: true
-
-  '@rindle/cli-linux-arm64-musl@0.10.1':
-    optional: true
-
-  '@rindle/cli-linux-x64-gnu@0.10.1':
-    optional: true
-
-  '@rindle/cli-linux-x64-musl@0.10.1':
-    optional: true
-
-  '@rindle/cli@0.10.1':
-    optionalDependencies:
-      '@rindle/cli-darwin-arm64': 0.10.1
-      '@rindle/cli-darwin-x64': 0.10.1
-      '@rindle/cli-linux-arm64-gnu': 0.10.1
-      '@rindle/cli-linux-arm64-musl': 0.10.1
-      '@rindle/cli-linux-x64-gnu': 0.10.1
-      '@rindle/cli-linux-x64-musl': 0.10.1
-
-  '@rindle/client@0.10.1': {}
-
-  '@rindle/daemon-client@0.10.1': {}
-
-  '@rindle/devtools@0.10.1':
-    dependencies:
-      '@rindle/client': 0.10.1
-
-  '@rindle/normalized@0.10.1':
-    dependencies:
-      '@rindle/client': 0.10.1
-      '@rindle/wasm': 0.10.1
-
-  '@rindle/optimistic@0.10.1':
-    dependencies:
-      '@rindle/client': 0.10.1
-      '@rindle/normalized': 0.10.1
-      '@rindle/remote': 0.10.1
-      '@rindle/wasm': 0.10.1
-
-  '@rindle/query-compiler@0.10.1':
-    dependencies:
-      '@rindle/client': 0.10.1
-
-  '@rindle/react-devtools@0.10.1(react@19.2.7)':
-    dependencies:
-      '@rindle/devtools': 0.10.1
-      react: 19.2.7
-
-  '@rindle/react@0.10.1(react@19.2.7)':
-    dependencies:
-      '@rindle/client': 0.10.1
-      react: 19.2.7
-
-  '@rindle/remote@0.10.1':
-    dependencies:
-      '@rindle/client': 0.10.1
-
-  '@rindle/room@0.10.1':
-    dependencies:
-      ws: 8.21.1
-    transitivePeerDependencies:
-      - bufferutil
-      - utf-8-validate
-    optional: true
-
-  '@rindle/sql-client@0.10.1': {}
-
-  '@rindle/tanstack@0.10.1(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(react@19.2.7)':
-    dependencies:
-      '@rindle/client': 0.10.1
-      '@rindle/react': 0.10.1(react@19.2.7)
-      '@tanstack/react-router': 1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
-      react: 19.2.7
-
-  '@rindle/wasm@0.10.1':
-    dependencies:
-      '@rindle/client': 0.10.1
-
   '@rolldown/binding-android-arm64@1.1.5':
     optional: true
 
@@ -2965,14 +2725,14 @@ snapshots:
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
 
-  '@tanstack/react-start-rsc@0.1.39(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))':
+  '@tanstack/react-start-rsc@0.1.39(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))':
     dependencies:
       '@tanstack/react-router': 1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@tanstack/router-core': 1.171.19
-      '@tanstack/router-utils': 1.162.2(supports-color@10.2.2)
+      '@tanstack/router-utils': 1.162.2
       '@tanstack/start-client-core': 1.170.19
       '@tanstack/start-fn-stubs': 1.162.0
-      '@tanstack/start-plugin-core': 1.171.31(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
+      '@tanstack/start-plugin-core': 1.171.31(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
       '@tanstack/start-storage-context': 1.167.21
       pathe: 2.0.3
       react: 19.2.7
@@ -3001,15 +2761,15 @@ snapshots:
     transitivePeerDependencies:
       - crossws
 
-  '@tanstack/react-start@1.168.40(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))':
+  '@tanstack/react-start@1.168.40(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))':
     dependencies:
       '@tanstack/react-router': 1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@tanstack/react-start-client': 1.168.21(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
-      '@tanstack/react-start-rsc': 0.1.39(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
+      '@tanstack/react-start-rsc': 0.1.39(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
       '@tanstack/react-start-server': 1.167.28(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
-      '@tanstack/router-utils': 1.162.2(supports-color@10.2.2)
+      '@tanstack/router-utils': 1.162.2
       '@tanstack/start-client-core': 1.170.19
-      '@tanstack/start-plugin-core': 1.171.31(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
+      '@tanstack/start-plugin-core': 1.171.31(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
       '@tanstack/start-server-core': 1.169.23
       pathe: 2.0.3
       react: 19.2.7
@@ -3037,9 +2797,9 @@ snapshots:
       react-dom: 19.2.7(react@19.2.7)
       use-sync-external-store: 1.6.0(react@19.2.7)
 
-  '@tanstack/router-cli@1.167.21(supports-color@10.2.2)':
+  '@tanstack/router-cli@1.167.21':
     dependencies:
-      '@tanstack/router-generator': 1.167.21(supports-color@10.2.2)
+      '@tanstack/router-generator': 1.167.21
       chokidar: 5.0.0
       yargs: 17.7.3
     transitivePeerDependencies:
@@ -3059,11 +2819,11 @@ snapshots:
       seroval: 1.6.2
       seroval-plugins: 1.6.2(seroval@1.6.2)
 
-  '@tanstack/router-generator@1.167.21(supports-color@10.2.2)':
+  '@tanstack/router-generator@1.167.21':
     dependencies:
       '@babel/types': 7.29.7
       '@tanstack/router-core': 1.171.15
-      '@tanstack/router-utils': 1.162.2(supports-color@10.2.2)
+      '@tanstack/router-utils': 1.162.2
       '@tanstack/virtual-file-routes': 1.162.0
       jiti: 2.7.0
       magic-string: 0.30.21
@@ -3072,11 +2832,11 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@tanstack/router-generator@1.167.25(supports-color@10.2.2)':
+  '@tanstack/router-generator@1.167.25':
     dependencies:
       '@babel/types': 7.29.7
       '@tanstack/router-core': 1.171.19
-      '@tanstack/router-utils': 1.162.2(supports-color@10.2.2)
+      '@tanstack/router-utils': 1.162.2
       '@tanstack/virtual-file-routes': 1.162.0
       jiti: 2.7.0
       magic-string: 0.30.21
@@ -3085,14 +2845,14 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@tanstack/router-plugin@1.168.23(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))':
+  '@tanstack/router-plugin@1.168.23(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))':
     dependencies:
-      '@babel/core': 7.29.7(supports-color@10.2.2)
+      '@babel/core': 7.29.7
       '@babel/template': 7.29.7
       '@babel/types': 7.29.7
       '@tanstack/router-core': 1.171.15
-      '@tanstack/router-generator': 1.167.21(supports-color@10.2.2)
-      '@tanstack/router-utils': 1.162.2(supports-color@10.2.2)
+      '@tanstack/router-generator': 1.167.21
+      '@tanstack/router-utils': 1.162.2
       chokidar: 5.0.0
       unplugin: 3.3.0(esbuild@0.28.1)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
       zod: 4.4.3
@@ -3109,14 +2869,14 @@ snapshots:
       - supports-color
       - unloader
 
-  '@tanstack/router-plugin@1.168.27(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))':
+  '@tanstack/router-plugin@1.168.27(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))':
     dependencies:
-      '@babel/core': 7.29.7(supports-color@10.2.2)
+      '@babel/core': 7.29.7
       '@babel/template': 7.29.7
       '@babel/types': 7.29.7
       '@tanstack/router-core': 1.171.19
-      '@tanstack/router-generator': 1.167.25(supports-color@10.2.2)
-      '@tanstack/router-utils': 1.162.2(supports-color@10.2.2)
+      '@tanstack/router-generator': 1.167.25
+      '@tanstack/router-utils': 1.162.2
       chokidar: 5.0.0
       unplugin: 3.3.0(esbuild@0.28.1)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
       zod: 4.4.3
@@ -3133,13 +2893,13 @@ snapshots:
       - supports-color
       - unloader
 
-  '@tanstack/router-utils@1.162.2(supports-color@10.2.2)':
+  '@tanstack/router-utils@1.162.2':
     dependencies:
       '@babel/generator': 7.29.7
       '@babel/parser': 7.29.7
       '@babel/types': 7.29.7
       ansis: 4.3.1
-      babel-dead-code-elimination: 1.0.12(supports-color@10.2.2)
+      babel-dead-code-elimination: 1.0.12
       diff: 8.0.4
       pathe: 2.0.3
       tinyglobby: 0.2.17
@@ -3155,15 +2915,15 @@ snapshots:
 
   '@tanstack/start-fn-stubs@1.162.0': {}
 
-  '@tanstack/start-plugin-core@1.171.31(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))':
+  '@tanstack/start-plugin-core@1.171.31(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))':
     dependencies:
       '@babel/code-frame': 7.27.1
-      '@babel/core': 7.29.7(supports-color@10.2.2)
+      '@babel/core': 7.29.7
       '@babel/types': 7.29.7
       '@tanstack/router-core': 1.171.19
-      '@tanstack/router-generator': 1.167.25(supports-color@10.2.2)
-      '@tanstack/router-plugin': 1.168.27(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
-      '@tanstack/router-utils': 1.162.2(supports-color@10.2.2)
+      '@tanstack/router-generator': 1.167.25
+      '@tanstack/router-plugin': 1.168.27(@tanstack/react-router@1.170.23(react-dom@19.2.7(react@19.2.7))(react@19.2.7))(esbuild@0.28.1)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
+      '@tanstack/router-utils': 1.162.2
       '@tanstack/start-server-core': 1.169.23
       exsolve: 1.1.0
       lightningcss: 1.32.0
@@ -3488,11 +3248,11 @@ snapshots:
 
   argparse@2.0.1: {}
 
-  babel-dead-code-elimination@1.0.12(supports-color@10.2.2):
+  babel-dead-code-elimination@1.0.12:
     dependencies:
-      '@babel/core': 7.29.7(supports-color@10.2.2)
+      '@babel/core': 7.29.7
       '@babel/parser': 7.29.7
-      '@babel/traverse': 7.29.7(supports-color@10.2.2)
+      '@babel/traverse': 7.29.7
       '@babel/types': 7.29.7
     transitivePeerDependencies:
       - supports-color
@@ -3501,7 +3261,7 @@ snapshots:
 
   baseline-browser-mapping@2.10.43: {}
 
-  better-auth@1.6.23(@cloudflare/workers-types@5.20260719.1)(@tanstack/react-start@1.168.40(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)))(better-sqlite3@12.11.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7):
+  better-auth@1.6.23(@cloudflare/workers-types@5.20260719.1)(@tanstack/react-start@1.168.40(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0)))(better-sqlite3@12.11.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7):
     dependencies:
       '@better-auth/core': 1.6.23(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.1)(@cloudflare/workers-types@5.20260719.1)(better-call@1.3.7(zod@4.4.3))(jose@6.2.3)(kysely@0.29.4)(nanostores@1.4.0)
       '@better-auth/drizzle-adapter': 1.6.23(@better-auth/core@1.6.23(@better-auth/utils@0.4.2)(@better-fetch/fetch@1.3.1)(@cloudflare/workers-types@5.20260719.1)(better-call@1.3.7(zod@4.4.3))(jose@6.2.3)(kysely@0.29.4)(nanostores@1.4.0))(@better-auth/utils@0.4.2)
@@ -3521,7 +3281,7 @@ snapshots:
       nanostores: 1.4.0
       zod: 4.4.3
     optionalDependencies:
-      '@tanstack/react-start': 1.168.40(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(supports-color@10.2.2)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
+      '@tanstack/react-start': 1.168.40(esbuild@0.28.1)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(rolldown@1.1.5)(vite@8.1.5(@types/node@22.20.1)(esbuild@0.28.1)(jiti@2.7.0))
       better-sqlite3: 12.11.1
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
@@ -3636,11 +3396,9 @@ snapshots:
       d3-selection: 3.0.0
       d3-transition: 3.0.1(d3-selection@3.0.0)
 
-  debug@4.4.3(supports-color@10.2.2):
+  debug@4.4.3:
     dependencies:
       ms: 2.1.3
-    optionalDependencies:
-      supports-color: 10.2.2
 
   decompress-response@6.0.0:
     dependencies:
@@ -4281,9 +4039,6 @@ snapshots:
   wrappy@1.0.2: {}
 
   ws@8.21.0: {}
-
-  ws@8.21.1:
-    optional: true
 
   xmlbuilder2@4.0.3:
     dependencies:

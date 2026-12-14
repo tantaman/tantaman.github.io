@@ -34,8 +34,6 @@
 	},
 	"secrets": {
 		"required": [
-			"RINDLE_URL",
-			"RINDLE_DATABASE_TOKEN",
 			"DHA_SECRET",
 			"DHA_ADMIN_SECRET"
 		]
@@ -72,6 +70,22 @@
 		{
 			"binding": "ATTACHMENTS_BUCKET",
 			"bucket_name": "thought-attachments"
+		},
+		{
+			"binding": "PUBLIC_DB_BUCKET",
+			"bucket_name": "tantaman-db-public"
+		},
+		{
+			"binding": "PRIVATE_DB_BUCKET",
+			"bucket_name": "tantaman-db-private"
+		},
+		{
+			"bucket_name": "tantaman-db-public",
+			"binding": "tantaman_db_public"
+		},
+		{
+			"bucket_name": "tantaman-db-private",
+			"binding": "tantaman_db_private"
 		}
 	],
 	// One sequencer per collaboratively edited document; its own SQLite holds the operations and
@@ -87,7 +101,9 @@
 	"migrations": [
 		{
 			"tag": "v1-collab-docs",
-			"new_sqlite_classes": ["EditorDoc"]
+			"new_sqlite_classes": [
+				"EditorDoc"
+			]
 		}
 	]
 	// Optional document index for listing and search. Create it, add it to d1_databases above, then

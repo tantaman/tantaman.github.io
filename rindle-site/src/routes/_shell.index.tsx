@@ -5,16 +5,15 @@
 
 import { useEffect, useRef } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { fragmentKey } from "@rindle/react";
 
 import { featuredPostsQuery, POSTS_PAGE_SIZE, postsQuery } from "../components/PostCard.queries.ts";
 import { FeaturedPostCard } from "../components/FeaturedPostCard.tsx";
 import { PostCard } from "../components/PostCard.tsx";
 import { usePostsList } from "../components/PostsList.tsx";
-import { rindle } from "../rindle-tanstack.ts";
+import { db } from "../db/tanstack.ts";
 
 export const Route = createFileRoute("/_shell/")({
-  loader: rindle.loader({
+  loader: db.loader({
     query: () => [postsQuery({ limit: POSTS_PAGE_SIZE }), featuredPostsQuery({})],
   }),
   component: Home,
@@ -27,8 +26,8 @@ function Home() {
     posts.length === 0 &&
     featuredPosts.length === 0 &&
     (status !== "complete" || featuredStatus !== "complete");
-  const featuredKeys = new Set(featuredPosts.map((post) => fragmentKey(post)));
-  const regularPosts = posts.filter((post) => !featuredKeys.has(fragmentKey(post)));
+  const featuredKeys = new Set(featuredPosts.map((post) => post.id));
+  const regularPosts = posts.filter((post) => !featuredKeys.has(post.id));
 
   useEffect(() => {
     const target = loadMoreRef.current;
@@ -55,13 +54,13 @@ function Home() {
           {featuredPosts.length > 0 ? (
             <ul className="featured-post-list">
               {featuredPosts.map((post, index) => (
-                <FeaturedPostCard key={fragmentKey(post)} post={post} priority={index === 0} />
+                <FeaturedPostCard key={post.id} post={post} priority={index === 0} />
               ))}
             </ul>
           ) : null}
           <ul className="post-list">
             {regularPosts.map((post) => (
-              <PostCard key={fragmentKey(post)} post={post} />
+              <PostCard key={post.id} post={post} />
             ))}
           </ul>
           {hasMore || status !== "complete" ? (

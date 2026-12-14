@@ -3,8 +3,8 @@
 // across the two search surfaces.
 
 import { useMemo } from "react";
-import { useRoot } from "@rindle/react";
 
+import { useSqlQuery } from "../db/react.tsx";
 import {
   searchPastesQuery,
   searchPostsQuery,
@@ -16,7 +16,6 @@ import {
 import { formatDate } from "../lib/format.ts";
 import { pasteDate } from "../lib/paste.ts";
 import { formatThoughtTime, thoughtEpochMs } from "../lib/thoughts.ts";
-import { currentQueryContext } from "../rindle-client.ts";
 
 export type SearchResult =
   | { kind: "post"; id: string; title: string; preview: string; date: string; timestamp: number; score: number }
@@ -70,14 +69,15 @@ function textScore(query: string, terms: readonly string[], title: string, summa
 }
 
 function postResult(row: SearchPostRow, query: string, terms: readonly string[]): SearchResult {
+  const desc = row.description ?? "";
   return {
     kind: "post",
     id: row.id,
     title: row.title,
-    preview: previewAround(row.body, terms, row.description),
+    preview: previewAround(row.body, terms, desc),
     date: formatDate(row.date),
     timestamp: row.publishedAt,
-    score: textScore(query, terms, row.title, row.description, row.body) + 2,
+    score: textScore(query, terms, row.title, desc, row.body) + 2,
   };
 }
 
@@ -112,10 +112,9 @@ function pasteResult(row: SearchPasteRow, query: string, terms: readonly string[
 export function useSearchResults(query: string, limit: number) {
   const search = query.trim();
   const args = { search, limit };
-  const context = currentQueryContext();
-  const [posts, postState] = useRoot(searchPostsQuery, args);
-  const [thoughts, thoughtState] = useRoot(searchThoughtsQuery, args, context);
-  const [pastes, pasteState] = useRoot(searchPastesQuery, args, context);
+  const [posts, postState] = useSqlQuery(searchPostsQuery, args);
+  const [thoughts, thoughtState] = useSqlQuery(searchThoughtsQuery, args);
+  const [pastes, pasteState] = useSqlQuery(searchPastesQuery, args);
   const terms = useMemo(() => queryTerms(search), [search]);
   const results = useMemo(() => {
     return [

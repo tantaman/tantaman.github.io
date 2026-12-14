@@ -10,6 +10,7 @@ dist
 /public/dha-report-app
 /public/wasm-editor
 .rindled
+.mvcc-r2
 *.db
 *.db-*
 .wrangler

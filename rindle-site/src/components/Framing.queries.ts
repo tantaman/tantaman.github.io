@@ -1,14 +1,21 @@
-// Named Rindle views for the framing list, canvas, picker, and on-demand thought expansion. The
-// module stays React-free because the browser, API authority, and SSR loaders all import it.
+// Named SQL views for the framing list, canvas/board detail, item picker, and thought expansion.
+// React-free, shared by the browser Web Worker and SSR loaders.
 
-import { defineQuery, exists, ilike } from "@rindle/client";
-import type { QueryLocalData } from "@rindle/client";
 import { z } from "zod";
 
+import type { FramingEdge, FramingNode } from "../../shared/db-types.ts";
 import { ITEM_KINDS } from "../../shared/item-kinds.ts";
-import { q, relationships } from "../../shared/app-def.ts";
-import { canPublish, type QueryContext } from "../../shared/auth.ts";
-import { framingNodeItems } from "./ItemCard.queries.ts";
+import {
+  cmpAscId,
+  cmpDescId,
+  countGroupedByFk,
+  likeEscapePattern,
+  queryMapByIds,
+  queryMergedWindow,
+  queryOneAcrossSchemas,
+} from "../db/sql-helpers.ts";
+import { defineSqlQuery } from "../db/types.ts";
+import { hydrateFramingNodes, type FramingNodeWithTargets } from "./ItemCard.queries.ts";
 
 export const FRAMINGS_LIMIT = 500;
 export const FRAMING_NODE_LIMIT = 1_000;
@@ -16,6 +23,78 @@ export const FRAMING_EDGE_LIMIT = 5_000;
 export const FRAMING_PICKER_PAGE_SIZE = 100;
 export const FRAMING_PICKER_MAX_LIMIT = 1_000;
 export const FRAMING_CONNECTION_LIMIT = 200;
+
+export interface FramingsRow {
+  id: string;
+  authorId: string;
+  name: string;
+  description: string | null;
+  private: number;
+  defaultView: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FramingDetailRow extends FramingsRow {
+  nodes: FramingNodeWithTargets[];
+  edges: FramingEdge[];
+}
+
+export interface FramingThoughtPickerRow {
+  id: string;
+  body: string;
+  createdAt: number;
+  color: string | null;
+  private: number;
+}
+
+export interface FramingPostPickerRow {
+  id: string;
+  title: string;
+  date: string;
+  description: string | null;
+  tags: string;
+  color: string | null;
+}
+
+export interface FramingPastePickerRow {
+  id: string;
+  title: string | null;
+  excerpt: string;
+  language: string;
+  createdAt: number;
+  shared: number;
+}
+
+export interface FramingConnectedThoughtRow {
+  id: string;
+  body: string;
+  createdAt: number;
+  color: string | null;
+  private: number;
+  replyCount: number;
+}
+
+export interface FramingThoughtConnectionEdge {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  kind: string;
+  createdAt: number;
+  thought: FramingConnectedThoughtRow | null;
+}
+
+export interface FramingThoughtConnectionsRow {
+  id: string;
+  replies: FramingConnectedThoughtRow[];
+  outbound: FramingThoughtConnectionEdge[];
+  inbound: FramingThoughtConnectionEdge[];
+}
+
+export interface ItemCollectionsRow {
+  id: string;
+  framingId: string;
+}
 
 const framingListArgs = z.object({
   limit: z.number().int().min(1).max(FRAMINGS_LIMIT),
@@ -29,166 +108,319 @@ const connectionArgs = z.object({
   id: z.string().max(500),
   limit: z.number().int().min(1).max(FRAMING_CONNECTION_LIMIT),
 });
-
-export const framingsQuery = defineQuery(
-  "framings",
-  (raw) => framingListArgs.parse(raw),
-  ({ limit }, ctx: QueryContext) => {
-    let framing = q.framing;
-    if (!canPublish(ctx.user)) framing = framing.where.private(0);
-    return framing
-      .orderBy("updatedAt", "desc")
-      .orderBy("id", "asc")
-      .limit(limit + 1)
-      .select("id", "authorId", "name", "description", "private", "defaultView", "createdAt", "updatedAt");
-  },
-);
-
-function framingDetail(id: string, admin: boolean) {
-  let root = q.framing.where.id(id);
-  // A private framing is withheld whole: the reader's root window is empty, so its nodes and edges
-  // never resolve either.
-  if (!admin) root = root.where.private(0);
-  return root
-    // Targets resolve through the shared item-space fragment, so the canvas and any future board
-    // view over the same rows agree on both the selections and the per-kind privacy gate.
-    .sub("nodes", relationships.framingNodes, (node) =>
-      framingNodeItems(node, { admin, limit: FRAMING_NODE_LIMIT }),
-    )
-    .sub("edges", relationships.framingEdges, (edge) =>
-      edge.orderBy("id", "asc").limit(FRAMING_EDGE_LIMIT),
-    )
-    .one();
-}
-
-export const framingQuery = defineQuery("framing", (raw) => framingIdArgs.parse(raw), (id, ctx: QueryContext) =>
-  framingDetail(id, canPublish(ctx.user)),
-);
-
-function thoughtPicker(args: z.infer<typeof pickerArgs>, admin: boolean) {
-  let thought = q.thought;
-  if (!admin) thought = thought.where.private(0);
-  if (args.search.trim()) thought = thought.where.body(ilike(`%${args.search.trim()}%`));
-  return thought
-    .orderBy("createdAt", "desc")
-    .orderBy("id", "asc")
-    .limit(args.limit + 1)
-    .select("id", "body", "createdAt", "color", "private");
-}
-
-export const framingThoughtsQuery = defineQuery(
-  "framingThoughts",
-  (raw) => pickerArgs.parse(raw),
-  (args, ctx: QueryContext) => thoughtPicker(args, canPublish(ctx.user)),
-);
-
-export const framingPostsQuery = defineQuery("framingPosts", (raw) => pickerArgs.parse(raw), (args) => {
-  let post = q.post;
-  if (args.search.trim()) post = post.where.title(ilike(`%${args.search.trim()}%`));
-  return post
-    .orderBy("publishedAt", "desc")
-    .orderBy("id", "asc")
-    .limit(args.limit + 1)
-    .select("id", "title", "date", "description", "tags", "color");
-});
-
-/** Readers see shared pastes only, matching the public paste feed; the full body stays in the by-id
- *  view, so a chip carries just the precomputed excerpt. */
-export const framingPastesQuery = defineQuery(
-  "framingPastes",
-  (raw) => pickerArgs.parse(raw),
-  (args, ctx: QueryContext) => {
-    let paste = q.paste;
-    if (!canPublish(ctx.user)) paste = paste.where.shared(1);
-    if (args.search.trim()) paste = paste.where.title(ilike(`%${args.search.trim()}%`));
-    return paste
-      .orderBy("createdAt", "desc")
-      .orderBy("id", "asc")
-      .limit(args.limit + 1)
-      .select("id", "title", "excerpt", "language", "createdAt", "shared");
-  },
-);
-
-function thoughtConnections(args: z.infer<typeof connectionArgs>, admin: boolean) {
-  let root = q.thought.where.id(args.id);
-  if (!admin) root = root.where.private(0);
-  return root
-    .sub("replies", relationships.thoughtReplies, (reply) => {
-      const visible = admin ? reply : reply.where.private(0);
-      return visible
-        .orderBy("createdAt", "asc")
-        .orderBy("id", "asc")
-        .limit(args.limit)
-        .countAs("replyCount", relationships.thoughtReplies, (nested) => admin ? nested : nested.where.private(0))
-        .select("id", "body", "createdAt", "color", "private");
-    })
-    .sub("outbound", relationships.thoughtOutboundEdges, (edge) =>
-      edge
-        .where.kind("link")
-        .orderBy("createdAt", "asc")
-        .orderBy("id", "asc")
-        .limit(args.limit)
-        .sub("thought", relationships.thoughtEdgeTarget, (target) => {
-          const visible = admin ? target : target.where.private(0);
-          return visible
-            .countAs("replyCount", relationships.thoughtReplies, (reply) => admin ? reply : reply.where.private(0))
-            .select("id", "body", "createdAt", "color", "private")
-            .one();
-        }),
-    )
-    .sub("inbound", relationships.thoughtInboundEdges, (edge) =>
-      edge
-        .where.kind("link")
-        .orderBy("createdAt", "asc")
-        .orderBy("id", "asc")
-        .limit(args.limit)
-        .sub("thought", relationships.thoughtEdgeSource, (source) => {
-          const visible = admin ? source : source.where.private(0);
-          return visible
-            .countAs("replyCount", relationships.thoughtReplies, (reply) => admin ? reply : reply.where.private(0))
-            .select("id", "body", "createdAt", "color", "private")
-            .one();
-        }),
-    )
-    .select("id")
-    .one();
-}
-
-export const framingThoughtConnectionsQuery = defineQuery(
-  "framingThoughtConnections",
-  (raw) => connectionArgs.parse(raw),
-  (args, ctx: QueryContext) => thoughtConnections(args, canPublish(ctx.user)),
-);
-
-/** The collections that already hold a given item. Small, bounded, and keyed exactly like the
- *  `framing_node_by_target` index, so the "add to…" control can show membership without loading a
- *  single collection's contents. A reader sees only public collections; the item itself is already
- *  in front of whoever is asking. */
 const itemCollectionsArgs = z.object({
   itemType: z.enum(ITEM_KINDS),
   itemId: z.string().min(1).max(500),
 });
 
-export const itemCollectionsQuery = defineQuery(
-  "itemCollections",
-  (raw) => itemCollectionsArgs.parse(raw),
-  (args, ctx: QueryContext) => {
-    let node = q.framingNode.where.itemType(args.itemType).where.itemId(args.itemId);
-    if (!canPublish(ctx.user)) {
-      node = node.where(exists(relationships.framingNodeParentFraming, (frame) => frame.where.private(0)));
-    }
-    return node
-      .orderBy("framingId", "asc")
-      .orderBy("id", "asc")
-      .limit(FRAMINGS_LIMIT)
-      .select("id", "framingId");
-  },
-);
+export const framingsQuery = defineSqlQuery({
+  name: "framings",
+  tables: ["framing"],
+  empty: [] as FramingsRow[],
+  parseArgs: (raw) => framingListArgs.parse(raw),
+  run: (runner, { limit }) =>
+    queryMergedWindow<FramingsRow>(
+      runner,
+      (s) =>
+        `SELECT id, authorId, name, description, private, defaultView, createdAt, updatedAt
+         FROM ${s}.framing
+         ORDER BY updatedAt DESC, id ASC
+         LIMIT ?`,
+      [limit + 1],
+      cmpDescId((r) => r.updatedAt),
+      limit + 1,
+    ),
+});
 
-export type ItemCollectionsRow = QueryLocalData<ReturnType<typeof itemCollectionsQuery>>[number];
-export type FramingsRow = QueryLocalData<ReturnType<typeof framingsQuery>>[number];
-export type FramingDetailRow = NonNullable<QueryLocalData<ReturnType<typeof framingQuery>>>;
-export type FramingThoughtPickerRow = QueryLocalData<ReturnType<typeof framingThoughtsQuery>>[number];
-export type FramingPostPickerRow = QueryLocalData<ReturnType<typeof framingPostsQuery>>[number];
-export type FramingPastePickerRow = QueryLocalData<ReturnType<typeof framingPastesQuery>>[number];
-export type FramingThoughtConnectionsRow = NonNullable<QueryLocalData<ReturnType<typeof framingThoughtConnectionsQuery>>>;
+export const framingQuery = defineSqlQuery({
+  name: "framing",
+  tables: [
+    "framing",
+    "framingNode",
+    "framingEdge",
+    "thought",
+    "thoughtAttachment",
+    "thoughtEdge",
+    "post",
+    "paste",
+    "project",
+    "task",
+    "question",
+    "event",
+    "location",
+    "book",
+    "movie",
+    "album",
+    "bookmark",
+  ],
+  empty: null as FramingDetailRow | null,
+  parseArgs: (raw) => framingIdArgs.parse(raw),
+  run: async (runner, id) => {
+    const found = await queryOneAcrossSchemas<FramingsRow>(
+      runner,
+      (s) =>
+        `SELECT id, authorId, name, description, private, defaultView, createdAt, updatedAt
+         FROM ${s}.framing
+         WHERE id = ?
+         LIMIT 1`,
+      [id],
+    );
+    if (!found) return null;
+    const { schema, row } = found;
+
+    const [rawNodes, edges] = await Promise.all([
+      runner.query<FramingNode>(
+        `SELECT id, framingId, itemType, itemId, x, y, width, height, position
+         FROM ${schema}.framingNode
+         WHERE framingId = ?
+         ORDER BY position ASC, id ASC
+         LIMIT ?`,
+        [id, FRAMING_NODE_LIMIT],
+      ),
+      runner.query<FramingEdge>(
+        `SELECT id, framingId, sourceNodeId, targetNodeId, label, sourceHandle, targetHandle, kind
+         FROM ${schema}.framingEdge
+         WHERE framingId = ?
+         ORDER BY id ASC
+         LIMIT ?`,
+        [id, FRAMING_EDGE_LIMIT],
+      ),
+    ]);
+
+    const nodes = await hydrateFramingNodes(runner, rawNodes);
+    return { ...row, nodes, edges };
+  },
+});
+
+export const framingThoughtsQuery = defineSqlQuery({
+  name: "framingThoughts",
+  tables: ["thought"],
+  empty: [] as FramingThoughtPickerRow[],
+  parseArgs: (raw) => pickerArgs.parse(raw),
+  run: (runner, { search, limit }) => {
+    const trimmed = search.trim();
+    if (!trimmed) {
+      return queryMergedWindow<FramingThoughtPickerRow>(
+        runner,
+        (s) =>
+          `SELECT id, body, createdAt, color, private
+           FROM ${s}.thought
+           ORDER BY createdAt DESC, id ASC
+           LIMIT ?`,
+        [limit + 1],
+        cmpDescId((r) => r.createdAt),
+        limit + 1,
+      );
+    }
+    const pattern = likeEscapePattern(trimmed);
+    return queryMergedWindow<FramingThoughtPickerRow>(
+      runner,
+      (s) =>
+        `SELECT id, body, createdAt, color, private
+         FROM ${s}.thought
+         WHERE body LIKE ? ESCAPE '\\'
+         ORDER BY createdAt DESC, id ASC
+         LIMIT ?`,
+      [pattern, limit + 1],
+      cmpDescId((r) => r.createdAt),
+      limit + 1,
+    );
+  },
+});
+
+export const framingPostsQuery = defineSqlQuery({
+  name: "framingPosts",
+  tables: ["post"],
+  empty: [] as FramingPostPickerRow[],
+  parseArgs: (raw) => pickerArgs.parse(raw),
+  run: (runner, { search, limit }) => {
+    const trimmed = search.trim();
+    if (!trimmed) {
+      return runner.query<FramingPostPickerRow>(
+        `SELECT id, title, date, description, tags, color
+         FROM main.post
+         ORDER BY publishedAt DESC, id ASC
+         LIMIT ?`,
+        [limit + 1],
+      );
+    }
+    return runner.query<FramingPostPickerRow>(
+      `SELECT id, title, date, description, tags, color
+       FROM main.post
+       WHERE title LIKE ? ESCAPE '\\'
+       ORDER BY publishedAt DESC, id ASC
+       LIMIT ?`,
+      [likeEscapePattern(trimmed), limit + 1],
+    );
+  },
+});
+
+export const framingPastesQuery = defineSqlQuery({
+  name: "framingPastes",
+  tables: ["paste"],
+  empty: [] as FramingPastePickerRow[],
+  parseArgs: (raw) => pickerArgs.parse(raw),
+  run: (runner, { search, limit }) => {
+    const trimmed = search.trim();
+    if (!trimmed) {
+      return queryMergedWindow<FramingPastePickerRow>(
+        runner,
+        (s) =>
+          `SELECT id, title, excerpt, language, createdAt, shared
+           FROM ${s}.paste
+           ORDER BY createdAt DESC, id ASC
+           LIMIT ?`,
+        [limit + 1],
+        cmpDescId((r) => r.createdAt),
+        limit + 1,
+      );
+    }
+    return queryMergedWindow<FramingPastePickerRow>(
+      runner,
+      (s) =>
+        `SELECT id, title, excerpt, language, createdAt, shared
+         FROM ${s}.paste
+         WHERE title LIKE ? ESCAPE '\\'
+         ORDER BY createdAt DESC, id ASC
+         LIMIT ?`,
+      [likeEscapePattern(trimmed), limit + 1],
+      cmpDescId((r) => r.createdAt),
+      limit + 1,
+    );
+  },
+});
+
+interface RawEdgeRow {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  kind: string;
+  createdAt: number;
+}
+
+interface RawThoughtSummary {
+  id: string;
+  body: string;
+  createdAt: number;
+  color: string | null;
+  private: number;
+}
+
+export const framingThoughtConnectionsQuery = defineSqlQuery({
+  name: "framingThoughtConnections",
+  tables: ["thought", "thoughtEdge"],
+  empty: null as FramingThoughtConnectionsRow | null,
+  parseArgs: (raw) => connectionArgs.parse(raw),
+  run: async (runner, { id, limit }) => {
+    if (!id) return null;
+    const found = await queryOneAcrossSchemas<{ id: string }>(
+      runner,
+      (s) => `SELECT id FROM ${s}.thought WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    if (!found) return null;
+
+    const [repliesRaw, outboundRaw, inboundRaw] = await Promise.all([
+      queryMergedWindow<RawThoughtSummary>(
+        runner,
+        (s) =>
+          `SELECT id, body, createdAt, color, private
+           FROM ${s}.thought
+           WHERE parentId = ?
+           ORDER BY createdAt ASC, id ASC
+           LIMIT ?`,
+        [id, limit],
+        cmpAscId((r) => r.createdAt),
+        limit,
+      ),
+      queryMergedWindow<RawEdgeRow>(
+        runner,
+        (s) =>
+          `SELECT id, sourceId, targetId, kind, createdAt
+           FROM ${s}.thoughtEdge
+           WHERE sourceId = ? AND kind = 'link'
+           ORDER BY createdAt ASC, id ASC
+           LIMIT ?`,
+        [id, limit],
+        cmpAscId((r) => r.createdAt),
+        limit,
+      ),
+      queryMergedWindow<RawEdgeRow>(
+        runner,
+        (s) =>
+          `SELECT id, sourceId, targetId, kind, createdAt
+           FROM ${s}.thoughtEdge
+           WHERE targetId = ? AND kind = 'link'
+           ORDER BY createdAt ASC, id ASC
+           LIMIT ?`,
+        [id, limit],
+        cmpAscId((r) => r.createdAt),
+        limit,
+      ),
+    ]);
+
+    const edgeThoughtIds = [
+      ...outboundRaw.map((e) => e.targetId),
+      ...inboundRaw.map((e) => e.sourceId),
+    ];
+    const edgeThoughts = await queryMapByIds<RawThoughtSummary>(
+      runner,
+      "thought",
+      "id, body, createdAt, color, private",
+      edgeThoughtIds,
+    );
+
+    const allReplyCountIds = [
+      ...repliesRaw.map((r) => r.id),
+      ...edgeThoughts.keys(),
+    ];
+    const replyCounts = await countGroupedByFk(runner, "thought", "parentId", allReplyCountIds);
+
+    const toConnected = (t: RawThoughtSummary): FramingConnectedThoughtRow => ({
+      ...t,
+      replyCount: replyCounts.get(t.id) ?? 0,
+    });
+
+    return {
+      id: found.row.id,
+      replies: repliesRaw.map(toConnected),
+      outbound: outboundRaw.map((e) => {
+        const target = edgeThoughts.get(e.targetId);
+        return { ...e, thought: target ? toConnected(target) : null };
+      }),
+      inbound: inboundRaw.map((e) => {
+        const source = edgeThoughts.get(e.sourceId);
+        return { ...e, thought: source ? toConnected(source) : null };
+      }),
+    };
+  },
+});
+
+export const itemCollectionsQuery = defineSqlQuery({
+  name: "itemCollections",
+  tables: ["framingNode", "framing"],
+  empty: [] as ItemCollectionsRow[],
+  parseArgs: (raw) => itemCollectionsArgs.parse(raw),
+  run: (runner, { itemType, itemId }) =>
+    queryMergedWindow<ItemCollectionsRow>(
+      runner,
+      (s) =>
+        `SELECT id, framingId
+         FROM ${s}.framingNode
+         WHERE itemType = ? AND itemId = ?
+         ORDER BY framingId ASC, id ASC
+         LIMIT ?`,
+      [itemType, itemId, FRAMINGS_LIMIT],
+      (a, b) =>
+        a.framingId < b.framingId
+          ? -1
+          : a.framingId > b.framingId
+            ? 1
+            : a.id < b.id
+              ? -1
+              : a.id > b.id
+                ? 1
+                : 0,
+      FRAMINGS_LIMIT,
+    ),
+});

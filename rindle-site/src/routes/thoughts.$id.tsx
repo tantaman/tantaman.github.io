@@ -1,7 +1,5 @@
 import { useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
-import type { ResultType } from "@rindle/client";
 
 import { ThoughtCard, type ThoughtCardData } from "../components/ThoughtCard.tsx";
 import {
@@ -16,19 +14,17 @@ import { ThoughtComposer } from "../components/ThoughtComposer.tsx";
 import { ThoughtHistory } from "../components/ThoughtHistory.tsx";
 import { buildThoughtForest, ThoughtReplyBranches } from "../components/ThoughtReplyTree.tsx";
 import { useThoughtsFeed } from "../components/ThoughtsFeed.tsx";
+import { useSqlQuery } from "../db/react.tsx";
+import { db } from "../db/tanstack.ts";
+import type { QueryStatus } from "../db/types.ts";
 import { shortThoughtId } from "../lib/thoughts.ts";
-import { currentQueryContext } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
 
 export const Route = createFileRoute("/thoughts/$id")({
-  loader: rindle.loader({
-    query: ({ params }) => thoughtQuery(params.id, currentQueryContext()),
+  loader: db.loader({
+    query: ({ params }) => thoughtQuery(params.id),
     // The thread itself gates route entry; its bounded reply window can fill after commit, like
     // post comments, while still joining the server-rendered first paint on a direct request.
-    ssr: () => thoughtRepliesQuery(
-      { limit: THOUGHT_FEED_REPLIES_PAGE_SIZE },
-      currentQueryContext(),
-    ),
+    ssr: () => thoughtRepliesQuery({ limit: THOUGHT_FEED_REPLIES_PAGE_SIZE }),
   }),
   component: ThoughtThread,
 });
@@ -37,13 +33,8 @@ function ThoughtThread() {
   const { id } = Route.useParams();
   const { isAdmin } = useThoughtsFeed();
   const [replyLimit, setReplyLimit] = useState(THOUGHT_FEED_REPLIES_PAGE_SIZE);
-  const context = currentQueryContext();
-  const [thought, { status }] = useRoot(thoughtQuery, id, context);
-  const [allReplies, { status: replyStatus }] = useRoot(
-    thoughtRepliesQuery,
-    { limit: replyLimit },
-    context,
-  );
+  const [thought, { status }] = useSqlQuery(thoughtQuery, id);
+  const [allReplies, { status: replyStatus }] = useSqlQuery(thoughtRepliesQuery, { limit: replyLimit });
   const visibleReplies = allReplies.slice(0, replyLimit);
   const renderedRepliesRef = useRef(visibleReplies);
   if (replyStatus === "complete" || visibleReplies.length > renderedRepliesRef.current.length) {
@@ -78,10 +69,10 @@ function StableThoughtThread({
 }: {
   id: string;
   thought: ThoughtDetailRow | null;
-  status: ResultType;
+  status: QueryStatus;
   isAdmin: boolean;
   flatReplies: readonly ThoughtCardData[];
-  replyStatus: ResultType;
+  replyStatus: QueryStatus;
   hasMoreReplies: boolean;
   loadMoreReplies: () => void;
   onReplyAdded: () => void;

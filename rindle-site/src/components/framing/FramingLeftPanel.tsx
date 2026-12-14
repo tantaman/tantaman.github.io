@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent } from "react";
 import { Link } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 
+import { useSqlQuery } from "../../db/react.tsx";
 import { pasteDate } from "../../lib/paste.ts";
 import { renderThoughtMarkdown } from "../../lib/thoughts.ts";
-import { currentQueryContext } from "../../rindle-client.ts";
 import {
   ITEM_KINDS,
   ITEM_KIND_PROFILES,
@@ -196,11 +195,7 @@ function ChipList({
 
 /** Pastes search server-side by title, so the chip list's own filter only ever narrows further. */
 function PastePicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(
-    framingPastesQuery,
-    { search: props.search, limit: props.limit },
-    currentQueryContext(),
-  );
+  const [rows, { status }] = useSqlQuery(framingPastesQuery, { search: props.search, limit: props.limit });
   const chips = (rows.slice(0, props.limit) as readonly FramingPastePickerRow[]).map((row) => ({
     id: row.id,
     title: row.title?.trim() || truncate(row.excerpt, 80) || "Untitled",
@@ -211,7 +206,7 @@ function PastePicker(props: PickerProps) {
 }
 
 function ProjectPicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(thoughtProjectsQuery, { limit: props.limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(thoughtProjectsQuery, { limit: props.limit });
   const chips = (rows.slice(0, props.limit) as readonly ProjectEnrichmentRow[]).map((row) => ({
     id: row.id, title: row.title, meta: row.status, image: null,
   }));
@@ -219,7 +214,7 @@ function ProjectPicker(props: PickerProps) {
 }
 
 function TaskPicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(thoughtTasksQuery, { limit: props.limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(thoughtTasksQuery, { limit: props.limit });
   const chips = (rows.slice(0, props.limit) as readonly TaskEnrichmentRow[]).map((row) => ({
     id: row.id,
     title: row.title,
@@ -230,7 +225,7 @@ function TaskPicker(props: PickerProps) {
 }
 
 function QuestionPicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(thoughtQuestionsQuery, { limit: props.limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(thoughtQuestionsQuery, { limit: props.limit });
   const chips = (rows.slice(0, props.limit) as readonly QuestionEnrichmentRow[]).map((row) => ({
     id: row.id, title: row.title, meta: row.answeredAt ? "answered" : "open", image: null,
   }));
@@ -238,7 +233,7 @@ function QuestionPicker(props: PickerProps) {
 }
 
 function EventPicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(thoughtEventsQuery, { limit: props.limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(thoughtEventsQuery, { limit: props.limit });
   const chips = (rows.slice(0, props.limit) as readonly EventEnrichmentRow[]).map((row) => ({
     id: row.id, title: row.title, meta: row.dateText, image: null,
   }));
@@ -246,7 +241,7 @@ function EventPicker(props: PickerProps) {
 }
 
 function LocationPicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(thoughtLocationsQuery, { limit: props.limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(thoughtLocationsQuery, { limit: props.limit });
   const chips = (rows.slice(0, props.limit) as readonly LocationEnrichmentRow[]).map((row) => ({
     id: row.id, title: row.title, meta: row.resolvedName ?? row.resolutionStatus, image: null,
   }));
@@ -254,7 +249,7 @@ function LocationPicker(props: PickerProps) {
 }
 
 function BookPicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(thoughtBooksQuery, { limit: props.limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(thoughtBooksQuery, { limit: props.limit });
   const chips = (rows.slice(0, props.limit) as readonly BookEnrichmentRow[]).map((row) => ({
     id: row.id, title: row.title, meta: row.author ?? row.year, image: row.coverUrl,
   }));
@@ -262,7 +257,7 @@ function BookPicker(props: PickerProps) {
 }
 
 function MoviePicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(thoughtMoviesQuery, { limit: props.limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(thoughtMoviesQuery, { limit: props.limit });
   const chips = (rows.slice(0, props.limit) as readonly MovieEnrichmentRow[]).map((row) => ({
     id: row.id, title: row.title, meta: row.year, image: row.posterUrl,
   }));
@@ -270,7 +265,7 @@ function MoviePicker(props: PickerProps) {
 }
 
 function AlbumPicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(thoughtAlbumsQuery, { limit: props.limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(thoughtAlbumsQuery, { limit: props.limit });
   const chips = (rows.slice(0, props.limit) as readonly AlbumEnrichmentRow[]).map((row) => ({
     id: row.id, title: row.title, meta: row.artist ?? row.year, image: row.coverUrl,
   }));
@@ -278,7 +273,7 @@ function AlbumPicker(props: PickerProps) {
 }
 
 function BookmarkPicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(thoughtBookmarksQuery, { limit: props.limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(thoughtBookmarksQuery, { limit: props.limit });
   const chips = (rows.slice(0, props.limit) as readonly BookmarkEnrichmentRow[]).map((row) => ({
     id: row.id,
     title: row.title?.trim() || hostOf(row.url),
@@ -289,11 +284,7 @@ function BookmarkPicker(props: PickerProps) {
 }
 
 function ThoughtPicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(
-    framingThoughtsQuery,
-    { search: props.search, limit: props.limit },
-    currentQueryContext(),
-  );
+  const [rows, { status }] = useSqlQuery(framingThoughtsQuery, { search: props.search, limit: props.limit });
   const thoughts = rows.slice(0, props.limit) as readonly ThoughtPickerRow[];
   if (thoughts.length === 0) {
     return <div className="framing-panel-status">{status === "complete" ? "No thoughts found" : "Loading…"}</div>;
@@ -318,7 +309,7 @@ function ThoughtPicker(props: PickerProps) {
 }
 
 function PostPicker(props: PickerProps) {
-  const [rows, { status }] = useRoot(framingPostsQuery, { search: props.search, limit: props.limit });
+  const [rows, { status }] = useSqlQuery(framingPostsQuery, { search: props.search, limit: props.limit });
   const posts = rows.slice(0, props.limit) as readonly FramingPostPickerRow[];
   if (posts.length === 0) {
     return <div className="framing-panel-status">{status === "complete" ? "No posts found" : "Loading…"}</div>;
@@ -343,7 +334,7 @@ function PostPicker(props: PickerProps) {
 }
 
 function FramingPicker({ framingId, ...props }: PickerProps & { framingId: string }) {
-  const [rows, { status }] = useRoot(framingsQuery, { limit: FRAMINGS_LIMIT }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(framingsQuery, { limit: FRAMINGS_LIMIT });
   const needle = props.search.trim().toLocaleLowerCase();
   const framings = useMemo(() => (rows as readonly FramingsRow[]).filter((frame) =>
     frame.id !== framingId && (!needle || frame.name.toLocaleLowerCase().includes(needle))),

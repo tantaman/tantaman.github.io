@@ -4,8 +4,8 @@
 
 import { createContext, useContext, useEffect } from "react";
 import { Link } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 
+import { useSqlQuery } from "../../db/react.tsx";
 import { pasteDate } from "../../lib/paste.ts";
 import { pasteQuery, type PasteDetailRow } from "../Paste.queries.ts";
 import { PasteAttachments } from "../PasteAttachments.tsx";
@@ -20,7 +20,7 @@ export function useMaximizePaste() {
 }
 
 export function FramingPasteOverlay({ pasteId, onClose }: { pasteId: string; onClose: () => void }) {
-  const [paste, { status }] = useRoot(pasteQuery, pasteId);
+  const [paste, { status }] = useSqlQuery(pasteQuery, pasteId);
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {

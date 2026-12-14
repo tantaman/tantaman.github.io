@@ -1,7 +1,6 @@
-import type { ServerSql } from "@rindle/api-server";
+import type { ServerSql } from "./db/server-db.ts";
 
-import type { CreateThoughtArgs } from "../shared/app-def.ts";
-import type { UpdateMovieArgs } from "../shared/app-def.ts";
+import type { CreateThoughtArgs, UpdateMovieArgs } from "../shared/mutation-schemas.ts";
 
 type Enrichments = CreateThoughtArgs["enrichments"];
 

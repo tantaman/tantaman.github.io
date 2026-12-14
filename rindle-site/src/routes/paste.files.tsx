@@ -1,22 +1,22 @@
 import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 import { pasteFilesQuery, PASTES_PAGE_SIZE, PASTES_MAX_LIMIT } from "../components/Paste.queries.ts";
-import { currentQueryContext } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
+import { currentQueryContext } from "../db/client.ts";
+import { useSqlQuery } from "../db/react.tsx";
+import { db } from "../db/tanstack.ts";
 import { isPreviewableImage } from "../lib/attachments.ts";
 import { formatFileSize, pasteFileUrl } from "../lib/paste-attachments.ts";
 import { pasteDate } from "../lib/paste.ts";
 import { canPublish } from "../../shared/auth.ts";
 
 export const Route = createFileRoute("/paste/files")({
-  loader: rindle.loader({ query: () => pasteFilesQuery({ limit: PASTES_PAGE_SIZE }, currentQueryContext()) }),
+  loader: db.loader({ query: () => pasteFilesQuery({ limit: PASTES_PAGE_SIZE }) }),
   component: PasteFiles,
 });
 
 function PasteFiles() {
   const [limit, setLimit] = useState(PASTES_PAGE_SIZE);
-  const [rows, { status }] = useRoot(pasteFilesQuery, { limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(pasteFilesQuery, { limit });
   const admin = canPublish(currentQueryContext().user);
   return <section className="paste-files-page">
     <header className="paste-page-heading">

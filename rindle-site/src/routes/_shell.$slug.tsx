@@ -8,7 +8,6 @@
 
 import { useRef } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 
 import { postQuery } from "../components/PostView.queries.ts";
 import { PostComments } from "../components/PostComments.tsx";
@@ -18,12 +17,13 @@ import {
 } from "../components/PostComments.queries.ts";
 import { Pills } from "../components/Pills.tsx";
 import { authClient } from "../auth-client.ts";
+import { useSqlQuery } from "../db/react.tsx";
+import { db } from "../db/tanstack.ts";
 import { formatDate, parseList } from "../lib/format.ts";
 import { useHydrated } from "../lib/hydration.ts";
-import { rindle } from "../rindle-tanstack.ts";
 
 export const Route = createFileRoute("/_shell/$slug")({
-  loader: rindle.loader({
+  loader: db.loader({
     // TanStack intent preloads and click navigation share this retain. A locally present article can
     // enter immediately; Rindle keeps its server-authority revalidation alive in the background.
     query: ({ params }) => postQuery(params.slug),
@@ -40,7 +40,7 @@ function PostView() {
   const { slug } = Route.useParams();
   const { data: session } = authClient.useSession();
   const hydrated = useHydrated();
-  const [post, { status }] = useRoot(postQuery, slug);
+  const [post, { status }] = useSqlQuery(postQuery, slug);
   const renderedPostRef = useRef({ slug, post });
 
   // Keep the SSR row visible across the same-slug seed→live handoff. The normalized local view can

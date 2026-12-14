@@ -1,7 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 import Image from "@tiptap/extension-image";
 import Placeholder from "@tiptap/extension-placeholder";
 import { Markdown } from "@tiptap/markdown";
@@ -26,8 +25,9 @@ import {
 } from "../lib/markdown.ts";
 import { MarkdownPaste } from "../lib/markdown-paste.ts";
 import { parseList } from "../lib/format.ts";
-import { app, currentQueryContext } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
+import { app } from "../db/client.ts";
+import { useSqlQuery } from "../db/react.tsx";
+import { db } from "../db/tanstack.ts";
 
 interface WriteSearch {
   post?: string;
@@ -83,14 +83,13 @@ export const Route = createFileRoute("/_shell/write")({
     post: typeof search.post === "string" && search.post.length <= 200 ? search.post : undefined,
   }),
   loaderDeps: ({ search }) => ({ post: search.post }),
-  loader: rindle.loader({
+  loader: db.loader({
     query: ({ deps }) => {
       const post = typeof deps.post === "string" ? deps.post : undefined;
-      const context = currentQueryContext();
       return [
-        ...(post ? [postEditorQuery(post, context)] : []),
-        postEditorFacetOptionsQuery({}, context),
-        postEditorMetadataOptionsQuery({}, context),
+        ...(post ? [postEditorQuery(post)] : []),
+        postEditorFacetOptionsQuery({}),
+        postEditorMetadataOptionsQuery({}),
       ];
     },
     // The editor cannot safely initialize from a row that lacks its raw body or metadata options.
@@ -170,10 +169,9 @@ function WritePost() {
 
 function PostAuthoringDesk({ editSlug }: { editSlug?: string }) {
   const navigate = Route.useNavigate();
-  const context = currentQueryContext();
-  const [existing, { status }] = useRoot(postEditorQuery, editSlug ?? EMPTY_QUERY_SLUG, context);
-  const [facetRows] = useRoot(postEditorFacetOptionsQuery, {}, context);
-  const [metadataRows] = useRoot(postEditorMetadataOptionsQuery, {}, context);
+  const [existing, { status }] = useSqlQuery(postEditorQuery, editSlug ?? EMPTY_QUERY_SLUG);
+  const [facetRows] = useSqlQuery(postEditorFacetOptionsQuery, {});
+  const [metadataRows] = useSqlQuery(postEditorMetadataOptionsQuery, {});
   const [metadata, setMetadata] = useState<PostMetadata>(emptyMetadata);
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -227,7 +225,7 @@ function PostAuthoringDesk({ editSlug }: { editSlug?: string }) {
     });
     setMetadata({
       date: existing.date ?? today(),
-      description: existing.description,
+      description: existing.description ?? "",
       thesis: existing.thesis ?? "",
       tags: parseList(existing.tags),
       concerns: parseList(existing.concern),
@@ -311,7 +309,7 @@ function PostAuthoringDesk({ editSlug }: { editSlug?: string }) {
         })),
       ];
 
-      app.mutate.savePost({
+      await app.mutate.savePost({
         post: {
           id: slug,
           title,
@@ -352,7 +350,7 @@ function PostAuthoringDesk({ editSlug }: { editSlug?: string }) {
     setError(null);
     setDeleting(true);
     try {
-      app.mutate.deletePost({ id: editSlug });
+      await app.mutate.deletePost({ id: editSlug });
       await navigate({ to: "/" });
     } catch (cause) {
       setDeleting(false);

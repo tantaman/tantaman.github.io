@@ -10,8 +10,7 @@ import {
 } from "../components/Search.queries.ts";
 import { SearchQueryBoundary } from "../components/SearchQueryBoundary.tsx";
 import { useSearchResults, type SearchResult } from "../components/SearchResults.ts";
-import { currentQueryContext } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
+import { db } from "../db/tanstack.ts";
 
 interface SearchParams {
   q?: string;
@@ -22,15 +21,13 @@ export const Route = createFileRoute("/search")({
     q: typeof raw.q === "string" && raw.q.length <= 200 ? raw.q : undefined,
   }),
   loaderDeps: ({ search }) => ({ search: search.q ?? "" }),
-  loader: rindle.loader({
-    // Seed direct requests for first paint; live typeahead is retained by useSearchResults below.
-    // Keeping this SSR-only avoids client.ensure holding one route preload per debounced term.
+  loader: db.loader({
+    // Seed direct requests for first paint; live typeahead is driven by useSearchResults below.
     ssr: ({ deps }) => {
       const search = typeof deps.search === "string" ? deps.search.trim() : "";
       if (!search) return [];
       const args = { search, limit: SEARCH_PAGE_SIZE };
-      const context = currentQueryContext();
-      return [searchPostsQuery(args), searchThoughtsQuery(args, context), searchPastesQuery(args, context)];
+      return [searchPostsQuery(args), searchThoughtsQuery(args), searchPastesQuery(args)];
     },
   }),
   head: () => ({
@@ -106,7 +103,7 @@ function SearchPage() {
       <header>
         <p className="site-search-kicker">live index</p>
         <h1>Find anything.</h1>
-        <p>Posts, thoughts, and shared pastes—searched together and kept current by Rindle.</p>
+        <p>Posts, thoughts, and shared pastes—searched together locally in SQLite.</p>
       </header>
 
       <div className="site-search-box">

@@ -1,101 +1,225 @@
-// Unified search candidates. Search is expressed as three bounded named Rindle views rather than a
-// generated site-wide JSON index: the daemon evaluates text and principal-scoped visibility, then
-// syncs only matching rows while the browser merges and ranks the three result kinds.
+// Unified search candidates backed by the `searchToken` B+Tree inverted index.
+// Prefix scans narrow candidates in O(log N) pages without downloading full post/paste bodies,
+// then verify exact case-insensitive substring match against every query term.
 
-import { defineQuery, ilike, notExists, or } from "@rindle/client";
-import type { QueryLocalData } from "@rindle/client";
 import { z } from "zod";
 
-import { paste, post, q, relationships, thought } from "../../shared/app-def.ts";
-import { canPublish, type QueryContext } from "../../shared/auth.ts";
+import {
+  cmpDescId,
+  findSearchTokenCandidates,
+  inPlaceholders,
+  likeEscapePattern,
+  matchesAllNeedles,
+  queryMapByIds,
+  queryMergedWindow,
+  schemasFor,
+  searchPrefixesForNeedles,
+} from "../db/sql-helpers.ts";
+import { defineSqlQuery, type SqlRunner } from "../db/types.ts";
 
 export const SEARCH_PAGE_SIZE = 24;
 export const SEARCH_MAX_LIMIT = 96;
 const SEARCH_MAX_TERMS = 8;
-const EMPTY_SEARCH_ID = "\u0000search";
+
+export interface SearchPostRow {
+  id: string;
+  title: string;
+  date: string;
+  publishedAt: number;
+  description: string | null;
+  body: string;
+  tags: string;
+  concern: string;
+  color: string | null;
+}
+
+export interface SearchThoughtRow {
+  id: string;
+  body: string;
+  createdAt: number;
+  updatedAt: number;
+  color: string | null;
+}
+
+export interface SearchPasteRow {
+  id: string;
+  title: string | null;
+  body: string;
+  excerpt: string;
+  language: string;
+  createdAt: number;
+  sharedAt: number | null;
+}
 
 const searchArgs = z.object({
   search: z.string().max(200),
   limit: z.number().int().min(1).max(SEARCH_MAX_LIMIT),
 });
 
-/** LIKE treats `%`, `_`, and `\` as syntax. Search input treats them literally. */
-function likePattern(term: string): string {
-  return `%${term.replace(/[\\%_]/g, "\\$&")}%`;
-}
-
-/** Cap the AST as well as the wire input: pasting a paragraph must not create hundreds of filters. */
 function terms(search: string): string[] {
   return search.trim().split(/\s+/u).filter(Boolean).slice(0, SEARCH_MAX_TERMS);
 }
 
-export const searchPostsQuery = defineQuery(
-  "searchPosts",
-  (raw) => searchArgs.parse(raw),
-  ({ search, limit }) => {
+async function loadSupersededPasteIds(runner: SqlRunner, includePriv: boolean): Promise<Set<string>> {
+  const parents = new Set<string>();
+  for (const s of schemasFor(runner, includePriv)) {
+    const rows = await runner.query<{ parentId: string }>(
+      `SELECT DISTINCT parentId FROM ${s}.paste WHERE parentId IS NOT NULL`,
+    );
+    for (const r of rows) parents.add(r.parentId);
+  }
+  return parents;
+}
+
+export const searchPostsQuery = defineSqlQuery({
+  name: "searchPosts",
+  tables: ["post", "postBody", "searchToken"],
+  empty: [] as SearchPostRow[],
+  parseArgs: (raw) => searchArgs.parse(raw),
+  run: async (runner, { search, limit }) => {
     const needles = terms(search);
-    let root = q.post;
-    if (needles.length === 0) root = root.where.id(EMPTY_SEARCH_ID);
-    for (const needle of needles) {
-      const pattern = ilike(likePattern(needle));
-      root = root.where(or(
-        post.title(pattern),
-        post.description(pattern),
-        post.body(pattern),
-        post.tags(pattern),
-        post.concern(pattern),
-      ));
+    if (needles.length === 0) return [];
+
+    const prefixes = searchPrefixesForNeedles(needles);
+    if (prefixes) {
+      const candidateIds = await findSearchTokenCandidates(runner, "post", prefixes, false, 600);
+      if (candidateIds.length === 0) return [];
+      const topIds = candidateIds.slice(0, Math.max(limit * 4, 120));
+      const ph = inPlaceholders(topIds.length);
+      const rows = await runner.query<SearchPostRow>(
+        `SELECT p.id, p.title, p.date, p.publishedAt, p.description, COALESCE(b.body, '') AS body,
+                p.tags, p.concern, p.color
+         FROM main.post p
+         LEFT JOIN main.postBody b ON b.id = p.id
+         WHERE p.id IN (${ph})
+         ORDER BY p.publishedAt DESC, p.id ASC`,
+        topIds,
+      );
+      return rows
+        .filter((r) => matchesAllNeedles(needles, r.title, r.description, r.body, r.tags, r.concern))
+        .slice(0, limit + 1);
     }
-    return root
-      .orderBy("publishedAt", "desc")
-      .orderBy("id", "asc")
-      .limit(limit + 1)
-      .select("id", "title", "date", "publishedAt", "description", "body", "tags", "concern", "color");
-  },
-);
 
-export const searchThoughtsQuery = defineQuery(
-  "searchThoughts",
-  (raw) => searchArgs.parse(raw),
-  ({ search, limit }, ctx: QueryContext) => {
-    const needles = terms(search);
-    let root = q.thought;
-    if (!canPublish(ctx.user)) root = root.where.private(0);
-    if (needles.length === 0) root = root.where.id(EMPTY_SEARCH_ID);
-    for (const needle of needles) root = root.where.body(ilike(likePattern(needle)));
-    return root
-      .orderBy("createdAt", "desc")
-      .orderBy("id", "asc")
-      .limit(limit + 1)
-      .select("id", "body", "createdAt", "updatedAt", "color");
+    // Fallback for single-character / punctuation-only queries
+    const first = likeEscapePattern(needles[0]);
+    const rows = await runner.query<SearchPostRow>(
+      `SELECT p.id, p.title, p.date, p.publishedAt, p.description, COALESCE(b.body, '') AS body,
+              p.tags, p.concern, p.color
+       FROM main.post p
+       LEFT JOIN main.postBody b ON b.id = p.id
+       WHERE p.title LIKE ? ESCAPE '\\'
+          OR p.description LIKE ? ESCAPE '\\'
+          OR p.tags LIKE ? ESCAPE '\\'
+          OR p.concern LIKE ? ESCAPE '\\'
+          OR b.body LIKE ? ESCAPE '\\'
+       ORDER BY p.publishedAt DESC, p.id ASC
+       LIMIT ?`,
+      [first, first, first, first, first, limit * 3 + 20],
+    );
+    return rows
+      .filter((r) => matchesAllNeedles(needles, r.title, r.description, r.body, r.tags, r.concern))
+      .slice(0, limit + 1);
   },
-);
+});
 
-export const searchPastesQuery = defineQuery(
-  "searchPastes",
-  (raw) => searchArgs.parse(raw),
-  ({ search, limit }, ctx: QueryContext) => {
+export const searchThoughtsQuery = defineSqlQuery({
+  name: "searchThoughts",
+  tables: ["thought", "searchToken"],
+  empty: [] as SearchThoughtRow[],
+  parseArgs: (raw) => searchArgs.parse(raw),
+  run: async (runner, { search, limit }) => {
     const needles = terms(search);
-    const admin = canPublish(ctx.user);
-    let root = q.paste.where(notExists(relationships.pasteChildren));
-    if (!admin) root = root.where.shared(1);
-    if (needles.length === 0) root = root.where.id(EMPTY_SEARCH_ID);
-    for (const needle of needles) {
-      const pattern = ilike(likePattern(needle));
-      root = root.where(or(
-        paste.body(pattern),
-        paste.excerpt(pattern),
-        paste.language(pattern),
-      ));
+    if (needles.length === 0) return [];
+
+    const prefixes = searchPrefixesForNeedles(needles);
+    if (prefixes) {
+      const candidateIds = await findSearchTokenCandidates(runner, "thought", prefixes, runner.admin, 600);
+      if (candidateIds.length === 0) return [];
+      const topIds = candidateIds.slice(0, Math.max(limit * 4, 150));
+      const byId = await queryMapByIds<SearchThoughtRow>(
+        runner,
+        "thought",
+        "id, body, createdAt, updatedAt, color",
+        topIds,
+      );
+      return [...byId.values()]
+        .filter((r) => matchesAllNeedles(needles, r.body))
+        .sort(cmpDescId((r) => r.createdAt))
+        .slice(0, limit + 1);
     }
-    return root
-      .orderBy(admin ? "createdAt" : "sharedAt", "desc")
-      .orderBy("id", "asc")
-      .limit(limit + 1)
-      .select("id", "title", "body", "excerpt", "language", "createdAt", "sharedAt");
-  },
-);
 
-export type SearchPostRow = QueryLocalData<ReturnType<typeof searchPostsQuery>>[number];
-export type SearchThoughtRow = QueryLocalData<ReturnType<typeof searchThoughtsQuery>>[number];
-export type SearchPasteRow = QueryLocalData<ReturnType<typeof searchPastesQuery>>[number];
+    const first = likeEscapePattern(needles[0]);
+    const rows = await queryMergedWindow<SearchThoughtRow>(
+      runner,
+      (s) =>
+        `SELECT id, body, createdAt, updatedAt, color
+         FROM ${s}.thought
+         WHERE body LIKE ? ESCAPE '\\'
+         ORDER BY createdAt DESC, id ASC
+         LIMIT ?`,
+      [first, limit * 3 + 20],
+      cmpDescId((r) => r.createdAt),
+    );
+    return rows.filter((r) => matchesAllNeedles(needles, r.body)).slice(0, limit + 1);
+  },
+});
+
+export const searchPastesQuery = defineSqlQuery({
+  name: "searchPastes",
+  tables: ["paste", "pasteBody", "searchToken"],
+  empty: [] as SearchPasteRow[],
+  parseArgs: (raw) => searchArgs.parse(raw),
+  run: async (runner, { search, limit }) => {
+    const needles = terms(search);
+    if (needles.length === 0) return [];
+
+    const superseded = await loadSupersededPasteIds(runner, runner.admin);
+    const sortFn = cmpDescId<SearchPasteRow>((r) => (runner.admin ? r.createdAt : (r.sharedAt ?? r.createdAt)));
+    const prefixes = searchPrefixesForNeedles(needles);
+
+    if (prefixes) {
+      const candidateIds = await findSearchTokenCandidates(runner, "paste", prefixes, runner.admin, 600);
+      const leafIds = candidateIds.filter((id) => !superseded.has(id)).slice(0, Math.max(limit * 4, 120));
+      if (leafIds.length === 0) return [];
+
+      const byId = new Map<string, SearchPasteRow>();
+      const ph = inPlaceholders(leafIds.length);
+      for (const s of schemasFor(runner)) {
+        const rows = await runner.query<SearchPasteRow>(
+          `SELECT p.id, p.title, COALESCE(b.body, '') AS body, p.excerpt, p.language, p.createdAt, p.sharedAt
+           FROM ${s}.paste p
+           LEFT JOIN ${s}.pasteBody b ON b.id = p.id
+           WHERE p.id IN (${ph})`,
+          leafIds,
+        );
+        for (const r of rows) byId.set(r.id, r);
+      }
+
+      return [...byId.values()]
+        .filter((r) => matchesAllNeedles(needles, r.title, r.body, r.excerpt, r.language))
+        .sort(sortFn)
+        .slice(0, limit + 1);
+    }
+
+    const first = likeEscapePattern(needles[0]);
+    const rows = await queryMergedWindow<SearchPasteRow>(
+      runner,
+      (s) =>
+        `SELECT p.id, p.title, COALESCE(b.body, '') AS body, p.excerpt, p.language, p.createdAt, p.sharedAt
+         FROM ${s}.paste p
+         LEFT JOIN ${s}.pasteBody b ON b.id = p.id
+         WHERE p.excerpt LIKE ? ESCAPE '\\'
+            OR p.language LIKE ? ESCAPE '\\'
+            OR p.title LIKE ? ESCAPE '\\'
+            OR b.body LIKE ? ESCAPE '\\'
+         ORDER BY ${runner.admin ? "p.createdAt" : "p.sharedAt"} DESC, p.id ASC
+         LIMIT ?`,
+      [first, first, first, first, limit * 3 + 30],
+      sortFn,
+    );
+
+    return rows
+      .filter((r) => !superseded.has(r.id) && matchesAllNeedles(needles, r.title, r.body, r.excerpt, r.language))
+      .slice(0, limit + 1);
+  },
+});

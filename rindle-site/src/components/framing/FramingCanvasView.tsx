@@ -12,7 +12,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
-import { app } from "../../rindle-client.ts";
+import { app } from "../../db/client.ts";
 import { isItemKind, itemKey } from "../../../shared/item-kinds.ts";
 import { FramingDetailPane } from "./FramingDetailPane.tsx";
 import { FramingPasteOverlay, MaximizePasteContext } from "./FramingPasteOverlay.tsx";

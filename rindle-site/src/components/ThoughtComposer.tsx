@@ -18,7 +18,7 @@ import {
   thoughtEnrichmentArgs,
   thoughtTagArgs,
 } from "../lib/thoughts.ts";
-import { app } from "../rindle-client.ts";
+import { app } from "../db/client.ts";
 import { ThoughtFileDropzone, useThoughtFiles } from "./ThoughtFileDropzone.tsx";
 
 export type EditableThought = Pick<Thought, "id" | "body" | "version" | "private">;
@@ -99,7 +99,7 @@ export function ThoughtComposer({
       const contentRevision = ulid();
 
       if (initial) {
-        app.mutate.editThought({
+        await app.mutate.editThought({
           id: initial.id,
           expectedVersion: initial.version,
           historyId: ulid(),
@@ -117,7 +117,7 @@ export function ThoughtComposer({
       }
 
       const thoughtId = ulid();
-      app.mutate.createThought({
+      await app.mutate.createThought({
         thought: {
           id: thoughtId,
           body: trimmed,

@@ -1,4 +1,4 @@
-import type { ServerSql } from "@rindle/api-server";
+import type { ServerSql } from "./db/server-db.ts";
 import { loadAttachmentBucket, localAttachmentPath } from "./attachment-storage.ts";
 
 /** Retired keys cannot gain new references. Failed deletions stay queued for the next mutation. */

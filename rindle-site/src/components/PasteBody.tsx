@@ -7,7 +7,7 @@ import type { PasteDetailRow } from "./Paste.queries.ts";
 
 /** The fields a paste needs to render. A narrow view (a framing's full-size overlay) can pass a
  *  row from any query that selects them. */
-export type PasteBodyRow = Pick<PasteDetailRow, "id" | "body" | "language" | "title"> & { attachments?: readonly PasteAttachment[]; contentRevision?: string };
+export type PasteBodyRow = Pick<PasteDetailRow, "id" | "body" | "language" | "title"> & { attachments?: readonly PasteAttachment[]; contentRevision?: string | null };
 
 /** A paste's rendered body: markdown (with Mermaid diagrams), a sandboxed HTML or JSX/TSX runner,
  *  or highlighted source. Shared by the paste page and a framing's maximized paste. */
@@ -104,7 +104,7 @@ export function PasteBody({ paste }: { paste: PasteBodyRow }) {
         key={paste.body}
         className="paste-runner"
         title={paste.title || `${paste.language.toUpperCase()} paste`}
-        srcDoc={pasteJsxDocument(paste.id, paste.contentRevision)}
+        srcDoc={pasteJsxDocument(paste.id, paste.contentRevision ?? undefined)}
         sandbox="allow-downloads allow-forms allow-modals allow-popups allow-same-origin allow-scripts"
       />
     );

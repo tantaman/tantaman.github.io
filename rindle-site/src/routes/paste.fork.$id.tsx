@@ -1,5 +1,4 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 
 import { authClient } from "../auth-client.ts";
 import {
@@ -8,15 +7,15 @@ import {
   pastesQuery,
 } from "../components/Paste.queries.ts";
 import { PasteEditor } from "../components/PasteEditor.tsx";
+import { useSqlQuery } from "../db/react.tsx";
+import { db } from "../db/tanstack.ts";
 import { useHydrated } from "../lib/hydration.ts";
-import { currentQueryContext } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
 
 export const Route = createFileRoute("/paste/fork/$id")({
-  loader: rindle.loader({
+  loader: db.loader({
     query: ({ params }) => [
       pasteQuery(params.id),
-      pastesQuery({ limit: PASTES_RECENT_LIMIT }, currentQueryContext()),
+      pastesQuery({ limit: PASTES_RECENT_LIMIT }),
     ],
   }),
   component: ForkPaste,
@@ -39,12 +38,8 @@ function ForkPaste() {
 }
 
 function ForkPasteEditor({ id }: { id: string }) {
-  const [source, { status }] = useRoot(pasteQuery, id);
-  const [recent] = useRoot(
-    pastesQuery,
-    { limit: PASTES_RECENT_LIMIT },
-    currentQueryContext(),
-  );
+  const [source, { status }] = useSqlQuery(pasteQuery, id);
+  const [recent] = useSqlQuery(pastesQuery, { limit: PASTES_RECENT_LIMIT });
   if (!source) return <p className="paste-empty">{status === "complete" ? "Paste not found." : "Loading paste…"}</p>;
   return <PasteEditor source={source} recent={recent.slice(0, PASTES_RECENT_LIMIT)} />;
 }
