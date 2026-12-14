@@ -19,7 +19,7 @@ import { postQuery } from "../src/components/PostView.queries.ts";
 import { postsQuery } from "../src/components/PostCard.queries.ts";
 import { searchPostsQuery, searchThoughtsQuery } from "../src/components/Search.queries.ts";
 import { thoughtQuery, thoughtsQuery } from "../src/components/ThoughtCard.queries.ts";
-import { MvccDatabase, splitSqlStatements } from "../src/db/mvcc-driver.ts";
+import { MvccDatabase, splitSqlStatements, type ObjectStoreAdapter } from "../src/db/mvcc-driver.ts";
 import type { SqlRunner } from "../src/db/types.ts";
 import { FsR2Adapter } from "./db/fs-r2-adapter.ts";
 import { handleDbProxy } from "./db/r2-proxy.ts";
@@ -77,7 +77,7 @@ const READER = {
   subject: "test-reader",
   username: "reader",
   displayName: "Reader",
-  role: "user" as const,
+  role: "reader" as const,
 };
 
 test("sqlite-mvcc dual-DB mutations, visibility moves, R2 proxy, capability URLs, and zero-GET head apply", async (t) => {
@@ -159,17 +159,12 @@ test("sqlite-mvcc dual-DB mutations, visibility moves, R2 proxy, capability URLs
       // Open a separate read-only client handle BEFORE the mutation
       const baseAdapter = new FsR2Adapter(dir);
       let headGetsAfterWarm = 0;
-      const countingAdapter = {
-        getHead: async (uri: string, ifNoneMatch?: string) => {
+      const countingAdapter: ObjectStoreAdapter = {
+        getHead: async (uri, relKey, ifNoneMatch) => {
           headGetsAfterWarm++;
-          return baseAdapter.getHead(uri, ifNoneMatch);
+          return baseAdapter.getHead(uri, relKey, ifNoneMatch);
         },
-        getRange: (uri: string, key: string, off: number, len: number) => baseAdapter.getRange(uri, key, off, len),
-        putObject: (uri: string, key: string, data: Uint8Array) => baseAdapter.putObject(uri, key, data),
-        putHeadIfMatch: (uri: string, data: Uint8Array, expected?: string | null) =>
-          baseAdapter.putHeadIfMatch(uri, data, expected),
-        deleteObject: (uri: string, key: string) => baseAdapter.deleteObject(uri, key),
-        listSegments: (uri: string) => baseAdapter.listSegments(uri),
+        getRange: (uri, segId, off, len) => baseAdapter.getRange(uri, segId, off, len),
       };
       const browserDb = new MvccDatabase({
         wasmModule: wasmNode,

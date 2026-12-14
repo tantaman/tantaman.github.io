@@ -9,7 +9,8 @@ dist
 # Built from ../packages/dha-report-app and ../packages/wasm-editor by the predev/prebuild lifecycle.
 /public/dha-report-app
 /public/wasm-editor
-.rindled
+# Built from ../../lang-maker-3 by scripts/sync-wasm.mjs (SHA tracked in src/db/wasm/VERSION).
+/src/db/wasm/sqlite_mvcc_lib.wasm
 .mvcc-r2
 *.db
 *.db-*

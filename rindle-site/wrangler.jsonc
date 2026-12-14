@@ -15,19 +15,7 @@
 		"nodejs_compat"
 	],
 	"vars": {
-		"AUTH_TRUSTED_ORIGINS": "https://tantaman.com,https://tantamanlands.tantaman.workers.dev",
-	},
-	// With maintenance on, the Worker must see every request — otherwise the static asset server
-	// answers /assets/* itself and hands out the client bundle (rindle_bg-*.wasm included) behind the
-	// holding page. Remove this block together with MAINTENANCE: assets are faster served directly.
-	// The negative rules are the exception: /dha-report-app/* goes straight to the asset server, so the
-	// HOA report app stays up while the site is dark (its API is exempted in server/maintenance.ts).
-	"assets": {
-		"run_worker_first": [
-			"/*",
-			"!/dha-report-app",
-			"!/dha-report-app/*"
-		]
+		"AUTH_TRUSTED_ORIGINS": "https://tantaman.com,https://tantamanlands.tantaman.workers.dev"
 	},
 	"secrets": {
 		"required": [
@@ -75,14 +63,6 @@
 		{
 			"binding": "PRIVATE_DB_BUCKET",
 			"bucket_name": "tantaman-db-private"
-		},
-		{
-			"bucket_name": "tantaman-db-public",
-			"binding": "tantaman_db_public"
-		},
-		{
-			"bucket_name": "tantaman-db-private",
-			"binding": "tantaman_db_private"
 		}
 	],
 	// One sequencer per collaboratively edited document; its own SQLite holds the operations and
