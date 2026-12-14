@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { PasteAttachment } from "../../shared/app-def.ts";
 import { isPreviewableImage, uploadThoughtFiles } from "../lib/attachments.ts";
 import { formatFileSize, pasteLocalEmbed, pasteFileUrl } from "../lib/paste-attachments.ts";
-import { app } from "../rindle-client.ts";
+import { app } from "../db/client.ts";
 import { ThoughtFileDropzone, useThoughtFiles } from "./ThoughtFileDropzone.tsx";
 import { renderPasteMarkdown } from "../lib/paste-markdown.ts";
 
@@ -28,7 +28,7 @@ export function PasteAttachments({ pasteId, files, manage = false, markdownBody 
     setError(null);
     try {
       const attachments = await uploadThoughtFiles(controller.files);
-      app.mutate.addPasteAttachments({ pasteId, attachments });
+      await app.mutate.addPasteAttachments({ pasteId, attachments });
       controller.reset();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not attach files.");
@@ -42,9 +42,9 @@ export function PasteAttachments({ pasteId, files, manage = false, markdownBody 
     } catch { setError("Could not copy the embed. Select and copy the snippet below."); }
   }
 
-  function remove(file: PasteAttachment) {
+  async function remove(file: PasteAttachment) {
     if (!window.confirm(`Remove “${file.fileName}” from this paste? Other forks keep their copies.`)) return;
-    try { app.mutate.removePasteAttachment({ pasteId, fileName: file.fileName }); }
+    try { await app.mutate.removePasteAttachment({ pasteId, fileName: file.fileName }); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Could not remove the file."); }
   }
 

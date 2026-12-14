@@ -1,14 +1,26 @@
-// Named, React-free post discussion window. The UI assembles these oldest-first flat rows into a
-// reply tree; keeping the remote subscription flat avoids a fixed recursion depth in the query AST.
+// Named, React-free post discussion window. Oldest-first flat rows assembled into a reply tree by the UI.
 
-import { defineQuery } from "@rindle/client";
-import type { QueryLocalData } from "@rindle/client";
 import { z } from "zod";
 
-import { q, relationships } from "../../shared/app-def.ts";
+import { countGroupedByFk } from "../db/sql-helpers.ts";
+import { defineSqlQuery } from "../db/types.ts";
 
 export const POST_COMMENTS_PAGE_SIZE = 100;
 export const POST_COMMENTS_MAX_LIMIT = 2_000;
+
+export interface PostCommentRow {
+  id: string;
+  postId: string;
+  authorId: string;
+  authorName: string;
+  parentId: string | null;
+  body: string;
+  createdAt: number;
+  deletedAt: number | null;
+  replyCount: number;
+}
+
+type RawPostComment = Omit<PostCommentRow, "replyCount">;
 
 const postCommentsArgs = z.object({
   postId: z
@@ -19,28 +31,28 @@ const postCommentsArgs = z.object({
   limit: z.number().int().min(POST_COMMENTS_PAGE_SIZE).max(POST_COMMENTS_MAX_LIMIT),
 });
 
-/** A bounded, ratcheting comment window. Parents are necessarily created before their replies, so
- * an oldest-first window never exposes a reply without first including its parent. */
-export const postCommentsQuery = defineQuery(
-  "postComments",
-  (raw) => postCommentsArgs.parse(raw),
-  ({ postId, limit }) =>
-    q.postComment
-      .where.postId(postId)
-      .orderBy("createdAt", "asc")
-      .orderBy("id", "asc")
-      .limit(limit + 1)
-      .countAs("replyCount", relationships.postCommentReplies)
-      .select(
-        "id",
-        "postId",
-        "authorId",
-        "authorName",
-        "parentId",
-        "body",
-        "createdAt",
-        "deletedAt",
-      ),
-);
-
-export type PostCommentRow = QueryLocalData<ReturnType<typeof postCommentsQuery>>[number];
+export const postCommentsQuery = defineSqlQuery({
+  name: "postComments",
+  tables: ["postComment"],
+  empty: [] as PostCommentRow[],
+  parseArgs: (raw) => postCommentsArgs.parse(raw),
+  run: async (runner, { postId, limit }) => {
+    const rows = await runner.query<RawPostComment>(
+      `SELECT id, postId, authorId, authorName, parentId, body, createdAt, deletedAt
+       FROM main.postComment
+       WHERE postId = ?
+       ORDER BY createdAt ASC, id ASC
+       LIMIT ?`,
+      [postId, limit + 1],
+    );
+    if (rows.length === 0) return [];
+    const counts = await countGroupedByFk(
+      runner,
+      "postComment",
+      "parentId",
+      rows.map((r) => r.id),
+      { includePriv: false },
+    );
+    return rows.map((r) => ({ ...r, replyCount: counts.get(r.id) ?? 0 }));
+  },
+});

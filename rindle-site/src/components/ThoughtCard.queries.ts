@@ -1,18 +1,74 @@
-// Named, React-free subscriptions for the short-form thought substrate. Visibility comes from the
-// off-wire query context: the browser predicts with its session principal and the API rebuilds the
-// same named query with its independently verified principal.
+// Named, React-free queries for the short-form thought substrate.
+// Anonymous readers read solely from `main` (public DB); admins merge `main` + attached `priv`.
 
-import { defineFragment, defineQuery, isNotNull, isNull } from "@rindle/client";
-import type { FragmentRef, QueryLocalData } from "@rindle/client";
 import { z } from "zod";
 
-import { q, relationships, thought } from "../../shared/app-def.ts";
-import { canPublish, type QueryContext } from "../../shared/auth.ts";
+import type { ThoughtAttachment, ThoughtHistory } from "../../shared/db-types.ts";
+import {
+  cmpAscId,
+  cmpDescId,
+  countGroupedByFk,
+  queryGroupedByFk,
+  queryMapByIds,
+  queryMergedWindow,
+  queryOneAcrossSchemas,
+} from "../db/sql-helpers.ts";
+import { defineSqlQuery, type SqlRunner } from "../db/types.ts";
 
-export const ThoughtCardFragment = defineFragment(thought, (t) =>
-  t.select("id", "body", "createdAt", "updatedAt", "version", "parentId", "color", "private"),
-);
-export type ThoughtCardRef = FragmentRef<typeof ThoughtCardFragment>;
+export interface ThoughtCardRow {
+  id: string;
+  body: string;
+  createdAt: number;
+  updatedAt: number;
+  version: number;
+  parentId: string | null;
+  color: string | null;
+  private: number;
+}
+
+export type ThoughtCardRef = ThoughtCardRow;
+
+export interface ThoughtTagLinkRow {
+  id: string;
+  thoughtId: string;
+  tagId: string;
+  position: number;
+  tag: { id: string; name: string; normalizedName: string } | null;
+}
+
+export interface ThoughtFeedAttachmentRow {
+  id: string;
+  thoughtId: string;
+  storageKey: string;
+  mediaType: string;
+  fileName: string;
+  position: number;
+}
+
+export interface ThoughtFeedRow extends ThoughtCardRow {
+  replyCount: number;
+  attachments: ThoughtFeedAttachmentRow[];
+  tagLinks: ThoughtTagLinkRow[];
+  tasks: Array<{ id: string }>;
+}
+
+export type ThoughtReplyRow = ThoughtFeedRow;
+
+export interface ThoughtDetailReplyRow extends ThoughtCardRow {
+  replyCount: number;
+  attachments: ThoughtAttachment[];
+  tagLinks: ThoughtTagLinkRow[];
+}
+
+export interface ThoughtDetailRow extends ThoughtCardRow {
+  replyCount: number;
+  attachments: ThoughtAttachment[];
+  tagLinks: ThoughtTagLinkRow[];
+  history: ThoughtHistory[];
+  tasks: Array<{ id: string; projectId: string | null }>;
+  projects: Array<{ id: string; status: string }>;
+  replies: ThoughtDetailReplyRow[];
+}
 
 export const THOUGHTS_PAGE_SIZE = 40;
 export const THOUGHTS_MAX_LIMIT = 1_000;
@@ -20,165 +76,250 @@ export const THOUGHT_REPLIES_LIMIT = 500;
 export const THOUGHT_FEED_REPLIES_PAGE_SIZE = 500;
 export const THOUGHT_FEED_REPLIES_MAX_LIMIT = 5_000;
 
+const THOUGHT_COLS = "id, body, createdAt, updatedAt, version, parentId, color, private";
+
 const pageArgs = z.object({
   limit: z.number().int().min(THOUGHTS_PAGE_SIZE).max(THOUGHTS_MAX_LIMIT),
 });
 
 const replyPageArgs = z.object({
-  limit: z
-    .number()
-    .int()
-    .min(THOUGHT_FEED_REPLIES_PAGE_SIZE)
-    .max(THOUGHT_FEED_REPLIES_MAX_LIMIT),
+  limit: z.number().int().min(THOUGHT_FEED_REPLIES_PAGE_SIZE).max(THOUGHT_FEED_REPLIES_MAX_LIMIT),
 });
-
-/** Root-thought feed. The lookahead row supports ratcheting "load more" without subscribing to the
- * whole table. Anonymous readers get public rows/counts; publishers get the widened author view. */
-export const thoughtsQuery = defineQuery(
-  "thoughts",
-  (raw) => pageArgs.parse(raw),
-  ({ limit }, ctx: QueryContext) => {
-    const admin = canPublish(ctx.user);
-    let query = q.thought.where.parentId(isNull());
-    if (!admin) query = query.where.private(0);
-    return query
-      .orderBy("createdAt", "desc")
-      .orderBy("id", "asc")
-      .limit(limit + 1)
-      .countAs("replyCount", relationships.thoughtReplies, (reply) =>
-        admin ? reply : reply.where.private(0),
-      )
-      .sub("attachments", relationships.thoughtAttachments, (attachment) =>
-        attachment
-          .orderBy("position", "asc")
-          .orderBy("id", "asc")
-          .limit(100)
-          .select("id", "thoughtId", "storageKey", "mediaType", "fileName", "position"),
-      )
-      .sub("tagLinks", relationships.thoughtTagLinks, (link) =>
-        link
-          .orderBy("position", "asc")
-          .orderBy("id", "asc")
-          .limit(200)
-          .select("id", "thoughtId", "tagId", "position")
-          .sub("tag", relationships.thoughtTagProfile, (tagProfile) =>
-            tagProfile.select("id", "name", "normalizedName").one(),
-          ),
-      )
-      .sub("tasks", relationships.thoughtTasks, (task) =>
-        task.orderBy("id", "asc").limit(200).select("id"),
-      )
-      .include(ThoughtCardFragment);
-  },
-);
-
-/** Public flat reply window. The UI joins these rows to the separately bounded root window and
- * recursively assembles the hierarchy; a flat remote shape avoids fixing a maximum reply depth in
- * the query AST. Oldest-first guarantees every loaded descendant follows its loaded parent. */
-export const thoughtRepliesQuery = defineQuery(
-  "thoughtReplies",
-  (raw) => replyPageArgs.parse(raw),
-  ({ limit }, ctx: QueryContext) => {
-    const admin = canPublish(ctx.user);
-    let query = q.thought.where.parentId(isNotNull());
-    if (!admin) query = query.where.private(0);
-    return query
-      .orderBy("createdAt", "asc")
-      .orderBy("id", "asc")
-      .limit(limit + 1)
-      .countAs("replyCount", relationships.thoughtReplies, (reply) =>
-        admin ? reply : reply.where.private(0),
-      )
-      .sub("attachments", relationships.thoughtAttachments, (attachment) =>
-        attachment
-          .orderBy("position", "asc")
-          .orderBy("id", "asc")
-          .limit(100)
-          .select("id", "thoughtId", "storageKey", "mediaType", "fileName", "position"),
-      )
-      .sub("tagLinks", relationships.thoughtTagLinks, (link) =>
-        link
-          .orderBy("position", "asc")
-          .orderBy("id", "asc")
-          .limit(200)
-          .select("id", "thoughtId", "tagId", "position")
-          .sub("tag", relationships.thoughtTagProfile, (tagProfile) =>
-            tagProfile.select("id", "name", "normalizedName").one(),
-          ),
-      )
-      .sub("tasks", relationships.thoughtTasks, (task) =>
-        task.orderBy("id", "asc").limit(200).select("id"),
-      )
-      .include(ThoughtCardFragment);
-  },
-);
 
 const thoughtIdArgs = z.string().min(1).max(500);
 
-/** One thought, its direct reply window, attachments, normalized tags, and recent version history.
- * The authoritative principal decides whether private roots, replies, and counts enter the view. */
-export const thoughtQuery = defineQuery(
-  "thought",
-  (raw) => thoughtIdArgs.parse(raw),
-  (id, ctx: QueryContext) => {
-    const admin = canPublish(ctx.user);
-    let query = q.thought.where.id(id);
-    if (!admin) query = query.where.private(0);
-    return query
-      .countAs("replyCount", relationships.thoughtReplies, (reply) =>
-        admin ? reply : reply.where.private(0),
-      )
-      .sub("attachments", relationships.thoughtAttachments, (attachment) =>
-        attachment.orderBy("position", "asc").orderBy("id", "asc").limit(100),
-      )
-      .sub("tagLinks", relationships.thoughtTagLinks, (link) =>
-        link
-          .orderBy("position", "asc")
-          .orderBy("id", "asc")
-          .limit(200)
-          .select("id", "thoughtId", "tagId", "position")
-          .sub("tag", relationships.thoughtTagProfile, (tagProfile) =>
-            tagProfile.select("id", "name", "normalizedName").one(),
-          ),
-      )
-      .sub("history", relationships.thoughtHistory, (history) =>
-        history.orderBy("version", "desc").orderBy("id", "asc").limit(500),
-      )
-      .sub("tasks", relationships.thoughtTasks, (task) =>
-        task.orderBy("id", "asc").limit(200).select("id", "projectId"),
-      )
-      .sub("projects", relationships.thoughtProjects, (project) =>
-        project.orderBy("id", "asc").limit(200).select("id", "status"),
-      )
-      .sub("replies", relationships.thoughtReplies, (reply) => {
-        const visible = admin ? reply : reply.where.private(0);
-        return visible
-          .orderBy("createdAt", "asc")
-          .orderBy("id", "asc")
-          .limit(THOUGHT_REPLIES_LIMIT)
-          .countAs("replyCount", relationships.thoughtReplies, (nestedReply) =>
-            admin ? nestedReply : nestedReply.where.private(0),
-          )
-          .sub("attachments", relationships.thoughtAttachments, (attachment) =>
-            attachment.orderBy("position", "asc").orderBy("id", "asc").limit(100),
-          )
-          .sub("tagLinks", relationships.thoughtTagLinks, (link) =>
-            link
-              .orderBy("position", "asc")
-              .orderBy("id", "asc")
-              .limit(200)
-              .select("id", "thoughtId", "tagId", "position")
-              .sub("tag", relationships.thoughtTagProfile, (tagProfile) =>
-                tagProfile.select("id", "name", "normalizedName").one(),
-              ),
-          )
-          .select("id", "body", "createdAt", "updatedAt", "version", "parentId", "color", "private");
-      })
-      .include(ThoughtCardFragment)
-      .one();
-  },
-);
+interface RawTagLink {
+  id: string;
+  thoughtId: string;
+  tagId: string;
+  position: number;
+}
 
-export type ThoughtFeedRow = QueryLocalData<ReturnType<typeof thoughtsQuery>>[number];
-export type ThoughtReplyRow = QueryLocalData<ReturnType<typeof thoughtRepliesQuery>>[number];
-export type ThoughtDetailRow = NonNullable<QueryLocalData<ReturnType<typeof thoughtQuery>>>;
+interface TagProfile {
+  id: string;
+  name: string;
+  normalizedName: string;
+}
+
+async function hydrateTagLinks(
+  runner: SqlRunner,
+  thoughtIds: readonly string[],
+): Promise<Map<string, ThoughtTagLinkRow[]>> {
+  const rawLinks = await queryGroupedByFk<RawTagLink>(
+    runner,
+    "thoughtTag",
+    "thoughtId",
+    "id, thoughtId, tagId, position",
+    thoughtIds,
+    {
+      orderBySql: "position ASC, id ASC",
+      compare: (a, b) => (a.position !== b.position ? a.position - b.position : a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      perParentLimit: 200,
+    },
+  );
+  const allTagIds: string[] = [];
+  for (const links of rawLinks.values()) {
+    for (const l of links) allTagIds.push(l.tagId);
+  }
+  const tagsById = await queryMapByIds<TagProfile>(runner, "tag", "id, name, normalizedName", allTagIds);
+
+  const out = new Map<string, ThoughtTagLinkRow[]>();
+  for (const [thoughtId, links] of rawLinks) {
+    out.set(
+      thoughtId,
+      links.map((l) => ({ ...l, tag: tagsById.get(l.tagId) ?? null })),
+    );
+  }
+  return out;
+}
+
+async function hydrateThoughtFeedRows(
+  runner: SqlRunner,
+  rows: readonly ThoughtCardRow[],
+): Promise<ThoughtFeedRow[]> {
+  if (rows.length === 0) return [];
+  const ids = rows.map((r) => r.id);
+  const [replyCounts, attachments, tagLinks, tasks] = await Promise.all([
+    countGroupedByFk(runner, "thought", "parentId", ids),
+    queryGroupedByFk<ThoughtFeedAttachmentRow>(
+      runner,
+      "thoughtAttachment",
+      "thoughtId",
+      "id, thoughtId, storageKey, mediaType, fileName, position",
+      ids,
+      {
+        orderBySql: "position ASC, id ASC",
+        compare: (a, b) => (a.position !== b.position ? a.position - b.position : a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+        perParentLimit: 100,
+      },
+    ),
+    hydrateTagLinks(runner, ids),
+    queryGroupedByFk<{ id: string; thoughtId: string }>(
+      runner,
+      "task",
+      "thoughtId",
+      "id, thoughtId",
+      ids,
+      {
+        orderBySql: "id ASC",
+        compare: (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+        perParentLimit: 200,
+      },
+    ),
+  ]);
+
+  return rows.map((r) => ({
+    ...r,
+    replyCount: replyCounts.get(r.id) ?? 0,
+    attachments: attachments.get(r.id) ?? [],
+    tagLinks: tagLinks.get(r.id) ?? [],
+    tasks: (tasks.get(r.id) ?? []).map((t) => ({ id: t.id })),
+  }));
+}
+
+/** Root-thought feed with lookahead row. */
+export const thoughtsQuery = defineSqlQuery({
+  name: "thoughts",
+  tables: ["thought", "thoughtAttachment", "thoughtTag", "tag", "task"],
+  empty: [] as ThoughtFeedRow[],
+  parseArgs: (raw) => pageArgs.parse(raw),
+  run: async (runner, { limit }) => {
+    const roots = await queryMergedWindow<ThoughtCardRow>(
+      runner,
+      (s) =>
+        `SELECT ${THOUGHT_COLS}
+         FROM ${s}.thought
+         WHERE parentId IS NULL
+         ORDER BY createdAt DESC, id ASC
+         LIMIT ?`,
+      [limit + 1],
+      cmpDescId((r) => r.createdAt),
+      limit + 1,
+    );
+    return hydrateThoughtFeedRows(runner, roots);
+  },
+});
+
+/** Flat reply window (oldest-first so every loaded descendant follows its parent). */
+export const thoughtRepliesQuery = defineSqlQuery({
+  name: "thoughtReplies",
+  tables: ["thought", "thoughtAttachment", "thoughtTag", "tag", "task"],
+  empty: [] as ThoughtReplyRow[],
+  parseArgs: (raw) => replyPageArgs.parse(raw),
+  run: async (runner, { limit }) => {
+    const replies = await queryMergedWindow<ThoughtCardRow>(
+      runner,
+      (s) =>
+        `SELECT ${THOUGHT_COLS}
+         FROM ${s}.thought
+         WHERE parentId IS NOT NULL
+         ORDER BY createdAt ASC, id ASC
+         LIMIT ?`,
+      [limit + 1],
+      cmpAscId((r) => r.createdAt),
+      limit + 1,
+    );
+    return hydrateThoughtFeedRows(runner, replies);
+  },
+});
+
+/** Single thought detail with direct replies, attachments, tags, history, tasks, and projects. */
+export const thoughtQuery = defineSqlQuery({
+  name: "thought",
+  tables: ["thought", "thoughtAttachment", "thoughtTag", "tag", "thoughtHistory", "task", "project"],
+  empty: null as ThoughtDetailRow | null,
+  parseArgs: (raw) => thoughtIdArgs.parse(raw),
+  run: async (runner, id) => {
+    const found = await queryOneAcrossSchemas<ThoughtCardRow>(
+      runner,
+      (s) => `SELECT ${THOUGHT_COLS} FROM ${s}.thought WHERE id = ? LIMIT 1`,
+      [id],
+    );
+    if (!found) return null;
+    const root = found.row;
+
+    const replies = await queryMergedWindow<ThoughtCardRow>(
+      runner,
+      (s) =>
+        `SELECT ${THOUGHT_COLS}
+         FROM ${s}.thought
+         WHERE parentId = ?
+         ORDER BY createdAt ASC, id ASC
+         LIMIT ?`,
+      [id, THOUGHT_REPLIES_LIMIT],
+      cmpAscId((r) => r.createdAt),
+      THOUGHT_REPLIES_LIMIT,
+    );
+
+    const allIds = [root.id, ...replies.map((r) => r.id)];
+
+    const [replyCounts, attachments, tagLinks, history, tasks, projects] = await Promise.all([
+      countGroupedByFk(runner, "thought", "parentId", allIds),
+      queryGroupedByFk<ThoughtAttachment>(
+        runner,
+        "thoughtAttachment",
+        "thoughtId",
+        "id, thoughtId, storageKey, mediaType, fileName, createdAt, position",
+        allIds,
+        {
+          orderBySql: "position ASC, id ASC",
+          compare: (a, b) => (a.position !== b.position ? a.position - b.position : a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+          perParentLimit: 100,
+        },
+      ),
+      hydrateTagLinks(runner, allIds),
+      queryGroupedByFk<ThoughtHistory>(
+        runner,
+        "thoughtHistory",
+        "thoughtId",
+        "id, thoughtId, version, body, bodyHash, writtenAt, replacedAt",
+        [root.id],
+        {
+          orderBySql: "version DESC, id ASC",
+          compare: (a, b) => (b.version !== a.version ? b.version - a.version : a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+          perParentLimit: 500,
+        },
+      ),
+      queryGroupedByFk<{ id: string; thoughtId: string; projectId: string | null }>(
+        runner,
+        "task",
+        "thoughtId",
+        "id, thoughtId, projectId",
+        [root.id],
+        {
+          orderBySql: "id ASC",
+          compare: (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+          perParentLimit: 200,
+        },
+      ),
+      queryGroupedByFk<{ id: string; thoughtId: string; status: string }>(
+        runner,
+        "project",
+        "thoughtId",
+        "id, thoughtId, status",
+        [root.id],
+        {
+          orderBySql: "id ASC",
+          compare: (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+          perParentLimit: 200,
+        },
+      ),
+    ]);
+
+    return {
+      ...root,
+      replyCount: replyCounts.get(root.id) ?? 0,
+      attachments: attachments.get(root.id) ?? [],
+      tagLinks: tagLinks.get(root.id) ?? [],
+      history: history.get(root.id) ?? [],
+      tasks: (tasks.get(root.id) ?? []).map((t) => ({ id: t.id, projectId: t.projectId })),
+      projects: (projects.get(root.id) ?? []).map((p) => ({ id: p.id, status: p.status })),
+      replies: replies.map((r) => ({
+        ...r,
+        replyCount: replyCounts.get(r.id) ?? 0,
+        attachments: attachments.get(r.id) ?? [],
+        tagLinks: tagLinks.get(r.id) ?? [],
+      })),
+    };
+  },
+});

@@ -10,10 +10,8 @@ import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-r
 import { TopBar } from "../components/TopBar.tsx";
 import { GlobalSearch } from "../components/GlobalSearch.tsx";
 import { Toaster } from "../components/Toaster.tsx";
-import { PoweredByRindle } from "../components/PoweredByRindle.tsx";
 import { NavigationProgress } from "../components/NavigationProgress.tsx";
-import { DevTools } from "../devtools.tsx";
-import { rindle } from "../rindle-tanstack.ts";
+import { db } from "../db/tanstack.ts";
 import appCss from "../styles.css?url";
 
 export const Route = createRootRoute({
@@ -51,7 +49,7 @@ function RootDocument() {
         <HeadContent />
       </head>
       <body>
-        <rindle.Provider>
+        <db.Provider>
           <NavigationProgress />
           <TopBar />
           <GlobalSearch />
@@ -59,10 +57,7 @@ function RootDocument() {
             <Outlet />
           </main>
           <Toaster />
-          <PoweredByRindle />
-        </rindle.Provider>
-        {/* Dev-only floating devtools pane (tree-shaken out of production builds). */}
-        <DevTools />
+        </db.Provider>
         <Scripts />
       </body>
     </html>

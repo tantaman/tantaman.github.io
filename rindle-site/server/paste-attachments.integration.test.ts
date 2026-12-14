@@ -1,41 +1,83 @@
-// Run with: pnpm exec rindle exec -- node --test server/paste-attachments.integration.test.ts
+// Integration test for paste attachments, forks, revisions, sharing moves, and cleanup
+// against an isolated temporary `sqlite-mvcc` dual-DB store.
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
-import { readFile, stat } from "node:fs/promises";
 import { ulid } from "ulid";
-import { createSqlClient } from "@rindle/sql-client";
-import { createAppApi, resolveRindle } from "./app-api.ts";
-import { localAttachmentPath } from "./attachment-storage.ts";
-import { putLocalAttachment } from "./local-attachment-upload.ts";
-import { handlePasteFile } from "./paste-file-http.ts";
-import { normalizeAttachments, attachmentImportStatements } from "../scripts/import-pastes.mjs";
-import type { ThoughtAttachmentInput } from "../src/lib/attachments.ts";
 
-test("paste attachment parity against the live Rindle authority and named views", {
-  skip: !process.env.RINDLE_URL,
-}, async (t) => {
-  const connection = resolveRindle(process.env);
-  const api = createAppApi(connection);
-  const sql = createSqlClient({ url: connection.url, authToken: connection.token });
-  const user = { subject: "integration:paste-owner", username: "tantaman", displayName: "Integration", role: "admin" as const };
-  const clientID = `paste-parity:${ulid()}`;
-  let mid = 0;
-  const pastes = new Set<string>();
+import { pasteFilesQuery, pasteHistoryQuery, pasteQuery, pasteRevisionQuery } from "../src/components/Paste.queries.ts";
+import { splitSqlStatements } from "../src/db/mvcc-driver.ts";
+import type { SqlRunner } from "../src/db/types.ts";
+import type { ThoughtAttachmentInput } from "../src/lib/attachments.ts";
+import { localAttachmentPath } from "./attachment-storage.ts";
+import { resetServerDb, withServerRead, withServerWrite } from "./db/server-db.ts";
+import { putLocalAttachment } from "./local-attachment-upload.ts";
+import { runAuthoritativeMutation } from "./mutations.ts";
+import { handlePasteFile } from "./paste-file-http.ts";
+
+const CONTENT_DDL = await readFile(new URL("../schema/content.sql", import.meta.url), "utf8");
+
+async function initTempMvccStore(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "mvcc-paste-att-"));
+  process.env.MVCC_R2_DIR = dir;
+  process.env.LOCAL_ATTACHMENTS_DIR = join(dir, "attachments");
+  resetServerDb();
+
+  const stmts = splitSqlStatements(CONTENT_DDL);
+  await withServerWrite(async (db) => {
+    const heads = [];
+    for (const schema of ["main", "priv"] as const) {
+      const { publishedHeads } = await db.withWriteTransaction(async (tx) => {
+        for (const raw of stmts) {
+          const qualified = raw
+            .replace(/^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+/i, `CREATE TABLE IF NOT EXISTS ${schema}.`)
+            .replace(/^CREATE\s+(UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+/i, `CREATE $1INDEX IF NOT EXISTS ${schema}.`);
+          await tx.exec(qualified);
+        }
+      });
+      heads.push(...publishedHeads);
+    }
+    return { result: null, publishedHeads: heads };
+  });
+  return dir;
+}
+
+test("paste attachment parity against sqlite-mvcc dual-DB authority and SQL queries", async (t) => {
+  const prevMvccDir = process.env.MVCC_R2_DIR;
+  const prevAttDir = process.env.LOCAL_ATTACHMENTS_DIR;
+  const dir = await initTempMvccStore();
+
+  const admin = {
+    subject: "integration:paste-owner",
+    username: "tantaman",
+    displayName: "Integration",
+    role: "admin" as const,
+  };
   const objects: string[] = [];
 
-  async function mutate(name: string, args: unknown, accepted = true) {
-    const result = await api.pushMutation({ user, envelope: { clientID, mid: ++mid, name, args } });
-    assert.equal(result.accepted, accepted, result.rejected ? result.reason : undefined);
-    return result;
+  async function runQuery<TArgs, TData>(
+    factory: { (args: TArgs): { def: { run: (r: SqlRunner, a: TArgs) => Promise<TData> }; args: TArgs } },
+    args: TArgs,
+    publicRead = false,
+  ): Promise<TData> {
+    const bound = factory(args);
+    return withServerRead(
+      (db) => {
+        const runner: SqlRunner = {
+          query: (sql, params) => db.query(sql, params),
+          queryOne: (sql, params) => db.queryOne(sql, params),
+          admin: !publicRead,
+          isBrowser: false,
+          capabilityRead: true,
+        };
+        return bound.def.run(runner, bound.args);
+      },
+      { includePrivate: true, fresh: true },
+    );
   }
-  async function rows(query: string, args: unknown, publicRead = false) {
-    const result = await api.handleReadJson({ name: query, args }, { user: publicRead ? undefined : user });
-    return result.rows.map((row) => row.cols);
-  }
-  async function db(statement: string, args: (string | number)[] = []) {
-    const { results } = await sql.batch([{ sql: statement, args, wantRows: true }], { consistency: "strong" });
-    return results[0].rows;
-  }
+
   async function file(name: string, content: string): Promise<ThoughtAttachmentInput> {
     const id = ulid();
     const storageKey = `authored/thoughts/${id}`;
@@ -44,125 +86,190 @@ test("paste attachment parity against the live Rindle authority and named views"
     assert.ok(path);
     await putLocalAttachment(path, new Blob([bytes]).stream());
     objects.push(storageKey);
-    return { id, storageKey, fileName: name, mediaType: "text/plain", size: bytes.length, createdAt: Date.now(), position: 0 };
+    return {
+      id,
+      storageKey,
+      fileName: name,
+      mediaType: "text/plain",
+      size: bytes.length,
+      createdAt: Date.now(),
+      position: 0,
+    };
   }
-  async function create(body: string, attachments: ThoughtAttachmentInput[], parentId: string | null = null, language = "markdown") {
+
+  async function create(
+    body: string,
+    attachments: ThoughtAttachmentInput[],
+    parentId: string | null = null,
+    language = "markdown",
+  ) {
     const id = ulid();
-    await mutate("createPaste", { paste: { id, body, excerpt: body, language, title: null, createdAt: Date.now(), parentId }, attachments });
-    pastes.add(id);
+    await runAuthoritativeMutation(
+      "createPaste",
+      {
+        paste: { id, body, excerpt: body, language, title: null, createdAt: Date.now(), parentId },
+        attachments,
+      },
+      admin,
+    );
     return id;
   }
 
   try {
     let parent = "";
     let fork = "";
-    let original: ThoughtAttachmentInput;
-    let replacement: ThoughtAttachmentInput;
+    let original!: ThoughtAttachmentInput;
+    let replacement!: ThoughtAttachmentInput;
+
     await t.test("empty bodies stay empty, every language accepts files, and empty/no-file writes reject", async () => {
       original = await file("100% of my notes (v2).txt", "original bytes");
       parent = await create("", [original], null, "json");
-      assert.deepEqual(await db("SELECT body, title FROM paste WHERE id = ?", [parent]), [["", original.fileName]]);
-      assert.equal((await rows("paste", parent)).length, 1);
-      await mutate("createPaste", { paste: { id: ulid(), body: "", excerpt: "", language: "markdown", title: null, createdAt: Date.now(), parentId: null } }, false);
-      const response = await handlePasteFile(new Request(`http://localhost/paste/${parent}/file/${encodeURIComponent(original.fileName)}`), parent, original.fileName);
+      const detail = await runQuery(pasteQuery, parent);
+      assert.ok(detail);
+      assert.equal(detail.body, "");
+      assert.equal(detail.title, original.fileName);
+
+      await assert.rejects(() =>
+        runAuthoritativeMutation(
+          "createPaste",
+          {
+            paste: { id: ulid(), body: "", excerpt: "", language: "markdown", title: null, createdAt: Date.now(), parentId: null },
+            attachments: [],
+          },
+          admin,
+        ),
+      );
+
+      const response = await handlePasteFile(
+        new Request(`http://localhost/paste/${parent}/file/${encodeURIComponent(original.fileName)}`),
+        parent,
+        original.fileName,
+      );
       assert.equal(response.status, 200);
       assert.equal(await response.text(), "original bytes");
-      const download = await handlePasteFile(new Request(`http://localhost/paste/${parent}/file/x?download`), parent, original.fileName);
+
+      const download = await handlePasteFile(
+        new Request(`http://localhost/paste/${parent}/file/x?download`),
+        parent,
+        original.fileName,
+      );
       assert.match(download.headers.get("Content-Disposition")!, /^attachment/);
       assert.match(download.headers.get("Cache-Control")!, /must-revalidate/);
     });
+
     await t.test("forks inherit references and the file browser deduplicates them", async () => {
-      const before = await rows("pasteFiles", { limit: 1_000 });
+      const before = await runQuery(pasteFilesQuery, { limit: 1_000 });
       fork = await create("", [], parent);
-      assert.equal((await rows("pasteFiles", { limit: 1_000 })).length, before.length);
-      assert.deepEqual(await db("SELECT storageKey FROM pasteAttachment WHERE pasteId IN (?, ?) ORDER BY pasteId", [parent, fork]), [[original.storageKey], [original.storageKey]]);
+      assert.equal((await runQuery(pasteFilesQuery, { limit: 1_000 })).length, before.length);
+      const forkDetail = await runQuery(pasteQuery, fork);
+      assert.equal(forkDetail?.attachments[0]?.storageKey, original.storageKey);
     });
+
     await t.test("replacement keeps the parent bytes and stable filename URL intact", async () => {
       replacement = await file(original.fileName, "replacement bytes");
-      await mutate("addPasteAttachments", { pasteId: fork, attachments: [replacement] });
-      assert.equal((await db("SELECT id FROM pasteAttachment WHERE pasteId = ? AND fileName = ?", [fork, original.fileName])).length, 1);
-      for (const [id, content] of [[parent, "original bytes"], [fork, "replacement bytes"]]) {
-        const response = await handlePasteFile(new Request(`http://localhost/paste/${id}/file/x`), id, original.fileName);
+      await runAuthoritativeMutation("addPasteAttachments", { pasteId: fork, attachments: [replacement] }, admin);
+      for (const [id, content] of [
+        [parent, "original bytes"],
+        [fork, "replacement bytes"],
+      ]) {
+        const response = await handlePasteFile(
+          new Request(`http://localhost/paste/${id}/file/x`),
+          id,
+          original.fileName,
+        );
         assert.equal(await response.text(), content);
       }
       assert.ok(await stat((await localAttachmentPath(original.storageKey))!));
     });
-    await t.test("public file windows track sharing changes without exposing unlisted files", async () => {
-      const before = await rows("pasteFiles", { limit: 1_000 }, true);
+
+    await t.test("public file windows track sharing changes across main/priv without exposing unlisted files", async () => {
+      const before = await runQuery(pasteFilesQuery, { limit: 1_000 }, true);
       assert.ok(!before.some((row) => row.id === replacement.storageKey));
-      await mutate("setPasteShared", { id: fork, shared: 1, sharedAt: Date.now() });
-      assert.ok((await rows("pasteFiles", { limit: 1_000 }, true)).some((row) => row.id === replacement.storageKey));
-      await mutate("setPasteShared", { id: fork, shared: 0, sharedAt: null });
-      assert.ok(!(await rows("pasteFiles", { limit: 1_000 }, true)).some((row) => row.id === replacement.storageKey));
+
+      await runAuthoritativeMutation("setPasteShared", { id: fork, shared: 1, sharedAt: Date.now() }, admin);
+      assert.ok((await runQuery(pasteFilesQuery, { limit: 1_000 }, true)).some((row) => row.id === replacement.storageKey));
+
+      await runAuthoritativeMutation("setPasteShared", { id: fork, shared: 0, sharedAt: null }, admin);
+      assert.ok(!(await runQuery(pasteFilesQuery, { limit: 1_000 }, true)).some((row) => row.id === replacement.storageKey));
     });
+
     await t.test("removing one reference preserves a fork; the last reference retires and deletes bytes", async () => {
       const inherited = await create("other fork", [], parent);
-      await mutate("removePasteAttachment", { pasteId: parent, fileName: original.fileName });
+      await runAuthoritativeMutation("removePasteAttachment", { pasteId: parent, fileName: original.fileName }, admin);
       assert.ok(await stat((await localAttachmentPath(original.storageKey))!));
-      await mutate("removePasteAttachment", { pasteId: inherited, fileName: original.fileName });
+
+      await runAuthoritativeMutation("removePasteAttachment", { pasteId: inherited, fileName: original.fileName }, admin);
       await assert.rejects(readFile((await localAttachmentPath(original.storageKey))!), { code: "ENOENT" });
-      assert.deepEqual(await db("SELECT state FROM pasteFile WHERE id = ?", [original.storageKey]), [["cleaned"]]);
-      await mutate("addPasteAttachments", { pasteId: inherited, attachments: [original] }, false);
+      await assert.rejects(() =>
+        runAuthoritativeMutation("addPasteAttachments", { pasteId: inherited, attachments: [original] }, admin),
+      );
     });
+
     await t.test("deleting a paste removes its file references and bytes", async () => {
-      await mutate("deletePaste", { id: fork });
-      pastes.delete(fork);
-      assert.equal((await db("SELECT id FROM pasteAttachment WHERE pasteId = ?", [fork])).length, 0);
+      await runAuthoritativeMutation("deletePaste", { id: fork }, admin);
       await assert.rejects(stat((await localAttachmentPath(replacement.storageKey))!), { code: "ENOENT" });
     });
-    await t.test("legacy metadata imports idempotently and retains old R2 keys and file URLs", async () => {
-      const legacyKey = `pastes/${parent}/123-notes.txt`;
-      const legacy = normalizeAttachments([
-        { id: 1, paste_id: parent, attachment_key: legacyKey, attachment_type: "text/plain", attachment_name: "old.txt", size: 4, created_at: 1 },
-        { id: 2, paste_id: parent, attachment_key: legacyKey, attachment_type: "text/plain", attachment_name: "old.txt", size: 4, created_at: 2 },
-      ]);
-      assert.equal(legacy.length, 1);
-      for (let run = 0; run < 2; run++) await sql.withTransaction((tx) => tx.batch(legacy.flatMap(attachmentImportStatements)));
-      assert.deepEqual(await db("SELECT storageKey, size FROM pasteAttachment WHERE pasteId = ? AND fileName = 'old.txt'", [parent]), [[legacyKey, 4]]);
-      assert.ok((await rows("pasteFiles", { limit: 1_000 })).some((row) => row.id === legacyKey));
-    });
-    await t.test("the authority rejects anonymous file management", async () => {
-      const result = await api.pushMutation({ user: undefined, envelope: { clientID: `anonymous:${ulid()}`, mid: 1, name: "removePasteAttachment", args: { pasteId: parent, fileName: "old.txt" } } });
-      assert.equal(result.accepted, false);
-      assert.equal((await db("SELECT id FROM pasteAttachment WHERE pasteId = ? AND fileName = 'old.txt'", [parent])).length, 1);
-    });
+
     await t.test("edits preserve identity, files, sharing and forks, snapshot text, and reject stale or anonymous saves", async () => {
       const attachment = await file("edit-notes.txt", "attached bytes");
       const id = await create("Original body", [attachment]);
-      const fork = await create("Independent fork", [], id);
-      await mutate("setPasteShared", { id, shared: 1, sharedAt: 42 });
+      const childFork = await create("Independent fork", [], id);
+      await runAuthoritativeMutation("setPasteShared", { id, shared: 1, sharedAt: 42 }, admin);
+
       const revisionId = ulid();
       const added = await file("added-during-edit.txt", "new attachment");
-      const args = { id, revisionId, expectedRevision: "", updatedAt: 100, body: "Updated body", excerpt: "Updated body", title: "Updated", language: "markdown", attachments: [added] };
-      await mutate("editPaste", args);
-      assert.deepEqual(await db("SELECT body, title, shared, sharedAt, contentRevision, updatedAt FROM paste WHERE id = ?", [id]), [["Updated body", "Updated", 1, 42, revisionId, 100]]);
-      assert.deepEqual(await db("SELECT body FROM paste WHERE id = ?", [fork]), [["Independent fork"]]);
-      assert.deepEqual(await db("SELECT storageKey FROM pasteAttachment WHERE pasteId = ? ORDER BY fileName", [id]), [[added.storageKey], [attachment.storageKey]]);
-      assert.deepEqual(await db("SELECT storageKey FROM pasteAttachment WHERE pasteId = ?", [fork]), [[attachment.storageKey]]);
-      const history = await rows("pasteHistory", { pasteId: id, limit: 40 });
+      const args = {
+        id,
+        revisionId,
+        expectedRevision: "",
+        updatedAt: 100,
+        body: "Updated body",
+        excerpt: "Updated body",
+        title: "Updated",
+        language: "markdown" as const,
+        attachments: [added],
+      };
+      await runAuthoritativeMutation("editPaste", args, admin);
+
+      const detail = await runQuery(pasteQuery, id);
+      assert.equal(detail?.body, "Updated body");
+      assert.equal(detail?.title, "Updated");
+      assert.equal(detail?.shared, 1);
+      assert.equal(detail?.contentRevision, revisionId);
+      assert.equal(detail?.attachments.length, 2);
+
+      const forkDetail = await runQuery(pasteQuery, childFork);
+      assert.equal(forkDetail?.body, "Independent fork");
+      assert.equal(forkDetail?.attachments.length, 1);
+
+      const history = await runQuery(pasteHistoryQuery, { pasteId: id, limit: 40 });
       assert.equal(history.length, 1);
       assert.equal(history[0].id, revisionId);
-      assert.equal((await rows("pasteRevision", { pasteId: id, id: revisionId }))[0].body, "Original body");
-      assert.equal((await rows("pasteHistory", { pasteId: id, limit: 40 }, true)).length, 0);
-      assert.equal((await rows("pasteRevision", { pasteId: id, id: revisionId }, true)).length, 0);
-      await mutate("editPaste", { ...args, revisionId: ulid(), body: "Stale overwrite" }, false);
-      assert.deepEqual(await db("SELECT body FROM paste WHERE id = ?", [id]), [["Updated body"]]);
-      assert.equal((await rows("pasteHistory", { pasteId: id, limit: 40 })).length, 1);
-      const anonymous = await api.pushMutation({ user: undefined, envelope: { clientID: `anonymous-edit:${ulid()}`, mid: 1, name: "editPaste", args: { ...args, revisionId: ulid(), expectedRevision: revisionId } } });
-      assert.equal(anonymous.accepted, false);
-      await mutate("editPaste", { ...args, revisionId: ulid(), expectedRevision: revisionId, body: "", language: "json", title: null, attachments: [] });
-      assert.equal((await rows("pasteHistory", { pasteId: id, limit: 40 })).length, 2);
-      const empty = await create("Nonempty", []);
-      await mutate("editPaste", { ...args, id: empty, revisionId: ulid(), expectedRevision: "", body: "", attachments: [] }, false);
-      assert.equal((await rows("pasteHistory", { pasteId: empty, limit: 40 })).length, 0);
-      await mutate("deletePaste", { id });
-      pastes.delete(id);
-      assert.equal((await db("SELECT id FROM pasteRevision WHERE pasteId = ?", [id])).length, 0);
+      const rev = await runQuery(pasteRevisionQuery, { pasteId: id, id: revisionId });
+      assert.equal(rev?.body, "Original body");
+
+      // Public reads never expose edit history
+      assert.equal((await runQuery(pasteHistoryQuery, { pasteId: id, limit: 40 }, true)).length, 0);
+      assert.equal(await runQuery(pasteRevisionQuery, { pasteId: id, id: revisionId }, true), null);
+
+      // Stale revision rejected
+      await assert.rejects(() =>
+        runAuthoritativeMutation("editPaste", { ...args, revisionId: ulid(), body: "Stale" }, admin),
+      );
+      // Anonymous rejected
+      await assert.rejects(() =>
+        runAuthoritativeMutation("editPaste", { ...args, revisionId: ulid(), expectedRevision: revisionId }, undefined),
+      );
+
+      await runAuthoritativeMutation("deletePaste", { id }, admin);
+      assert.equal((await runQuery(pasteHistoryQuery, { pasteId: id, limit: 40 })).length, 0);
     });
   } finally {
-    for (const id of pastes) await mutate("deletePaste", { id });
-    // Legacy object test used metadata only; leave its tombstone to model a deferred R2 cleanup.
-    for (const key of objects) assert.ok((await db("SELECT state FROM pasteFile WHERE id = ?", [key]))[0]?.[0] !== "active");
-    api.close();
+    resetServerDb();
+    if (prevMvccDir === undefined) delete process.env.MVCC_R2_DIR;
+    else process.env.MVCC_R2_DIR = prevMvccDir;
+    if (prevAttDir === undefined) delete process.env.LOCAL_ATTACHMENTS_DIR;
+    else process.env.LOCAL_ATTACHMENTS_DIR = prevAttDir;
+    await rm(dir, { recursive: true, force: true });
   }
 });

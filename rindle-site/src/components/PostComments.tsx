@@ -7,14 +7,14 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Link } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 import { ulid } from "ulid";
 
 import { commentAuthorName } from "../../shared/auth.ts";
 import { authClient } from "../auth-client.ts";
+import { app } from "../db/client.ts";
+import { useSqlQuery } from "../db/react.tsx";
 import { formatThoughtTime, thoughtDateTime } from "../lib/thoughts.ts";
 import { useHydrated } from "../lib/hydration.ts";
-import { app } from "../rindle-client.ts";
 import {
   POST_COMMENTS_MAX_LIMIT,
   POST_COMMENTS_PAGE_SIZE,
@@ -61,7 +61,7 @@ function CommentComposer({
   const [error, setError] = useState<string | null>(null);
   const hintId = useId();
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting) return;
     const trimmed = body.trim();
@@ -73,7 +73,7 @@ function CommentComposer({
     setSubmitting(true);
     setError(null);
     try {
-      app.mutate.createPostComment({
+      await app.mutate.createPostComment({
         comment: {
           id: ulid(),
           postId,
@@ -251,7 +251,7 @@ function CommentItem({
 
 export function PostComments({ postId }: { postId: string }) {
   const [limit, setLimit] = useState(POST_COMMENTS_PAGE_SIZE);
-  const [allComments, { status }] = useRoot(postCommentsQuery, { postId, limit });
+  const [allComments, { status }] = useSqlQuery(postCommentsQuery, { postId, limit });
   const visibleComments = allComments.slice(0, limit);
   const renderedRef = useRef({ postId, comments: visibleComments });
   const { data: session } = authClient.useSession();

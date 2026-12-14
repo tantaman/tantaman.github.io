@@ -5,10 +5,10 @@
 // `position` and never touches x/y, so a drag here leaves the drawn canvas exactly as it was.
 
 import { useCallback, useMemo } from "react";
-import { useRoot } from "@rindle/react";
 import { ulid } from "ulid";
 
-import { app, currentQueryContext } from "../../rindle-client.ts";
+import { app } from "../../db/client.ts";
+import { useSqlQuery } from "../../db/react.tsx";
 import { itemKey, type ItemKind } from "../../../shared/item-kinds.ts";
 import { resolveEnrichmentTarget, type EnrichmentItemTarget } from "../ItemCard.tsx";
 import { framingQuery } from "../Framing.queries.ts";
@@ -54,7 +54,7 @@ function toBoardItem(row: FramingNodeRow): BoardItem | null {
 }
 
 export function useFramingBoard(framingId: string, isAdmin: boolean) {
-  const [rawDetail, { status }] = useRoot(framingQuery, framingId, currentQueryContext());
+  const [rawDetail, { status }] = useSqlQuery(framingQuery, framingId);
   const detail = rawDetail as unknown as FramingDetail | null;
 
   // The query already returns nodes ordered by (position, id), so the board renders them as they

@@ -1,11 +1,11 @@
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 
 import { pasteDiffQuery, type PasteDiffRow } from "../components/Paste.queries.ts";
-import { rindle } from "../rindle-tanstack.ts";
+import { useSqlQuery } from "../db/react.tsx";
+import { db } from "../db/tanstack.ts";
 
 export const Route = createFileRoute("/paste/$id/diff")({
-  loader: rindle.loader({
+  loader: db.loader({
     query: ({ params }) => pasteDiffQuery(params.id),
     // `present` only promises a top-level row; a diff needs both complete bodies atomically.
     until: "complete",
@@ -15,7 +15,7 @@ export const Route = createFileRoute("/paste/$id/diff")({
 
 function PasteDiff() {
   const { id } = Route.useParams();
-  const [paste, { status }] = useRoot(pasteDiffQuery, id);
+  const [paste, { status }] = useSqlQuery(pasteDiffQuery, id);
   if (!paste) return <p className="paste-empty">{status === "complete" ? "Paste not found." : "Loading diff…"}</p>;
   if (!paste.parentId) {
     return (

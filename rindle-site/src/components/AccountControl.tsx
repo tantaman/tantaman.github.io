@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 
 import { authClient } from "../auth-client.ts";
+import { app } from "../db/client.ts";
 import { useHydrated } from "../lib/hydration.ts";
 
 function AccountIcon() {
@@ -55,6 +56,7 @@ export function AccountControl() {
 
   async function signOut() {
     setOpen(false);
+    await app?.clearPrivateCache().catch(() => {});
     await authClient.signOut();
     window.location.assign("/");
   }

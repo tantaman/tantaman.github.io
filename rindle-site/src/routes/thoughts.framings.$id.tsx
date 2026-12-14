@@ -1,18 +1,18 @@
 import { useCallback, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 
 import { framingQuery } from "../components/Framing.queries.ts";
 import { useThoughtsFeed } from "../components/ThoughtsFeed.tsx";
 import { FramingBoardView } from "../components/framing/FramingBoardView.tsx";
 import { FramingCanvasView } from "../components/framing/FramingCanvasView.tsx";
 import type { FramingViewName } from "../components/framing/FramingLeftPanel.tsx";
-import { app, currentQueryContext } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
+import { app } from "../db/client.ts";
+import { useSqlQuery } from "../db/react.tsx";
+import { db } from "../db/tanstack.ts";
 
 export const Route = createFileRoute("/thoughts/framings/$id")({
-  loader: rindle.loader({
-    query: ({ params }) => framingQuery(params.id, currentQueryContext()),
+  loader: db.loader({
+    query: ({ params }) => framingQuery(params.id),
   }),
   component: FramingRoute,
 });
@@ -22,7 +22,7 @@ export const Route = createFileRoute("/thoughts/framings/$id")({
 function FramingRoute() {
   const { id } = Route.useParams();
   const { isAdmin } = useThoughtsFeed();
-  const [detail, { status }] = useRoot(framingQuery, id, currentQueryContext());
+  const [detail, { status }] = useSqlQuery(framingQuery, id);
   const [override, setOverride] = useState<FramingViewName | null>(null);
 
   const changeView = useCallback((next: FramingViewName) => {

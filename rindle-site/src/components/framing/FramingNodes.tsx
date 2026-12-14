@@ -5,7 +5,7 @@ import { ulid } from "ulid";
 
 import type { PasteLanguage } from "../../../shared/app-def.ts";
 import { extractPasteTitle, PASTE_LANGUAGE_OPTIONS, pasteExcerpt } from "../../lib/paste.ts";
-import { app } from "../../rindle-client.ts";
+import { app } from "../../db/client.ts";
 
 import { renderThoughtMarkdown } from "../../lib/thoughts.ts";
 import { attachmentPreviewUrl, isPreviewableImage } from "../../lib/attachments.ts";

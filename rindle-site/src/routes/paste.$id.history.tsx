@@ -1,16 +1,15 @@
 import { useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 import { authClient } from "../auth-client.ts";
 import { pasteQuery, pasteHistoryQuery, pasteRevisionQuery, type PasteDetailRow } from "../components/Paste.queries.ts";
 import { PasteBody } from "../components/PasteBody.tsx";
+import { useSqlQuery } from "../db/react.tsx";
+import { db } from "../db/tanstack.ts";
 import { pasteDate } from "../lib/paste.ts";
 import { useHydrated } from "../lib/hydration.ts";
-import { currentQueryContext } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
 
 export const Route = createFileRoute("/paste/$id/history")({
-  loader: rindle.loader({ query: ({ params }) => pasteQuery(params.id) }),
+  loader: db.loader({ query: ({ params }) => pasteQuery(params.id) }),
   component: HistoryGate,
 });
 function HistoryGate() {
@@ -24,8 +23,8 @@ function HistoryGate() {
 function History({ pasteId }: { pasteId: string }) {
   const [limit, setLimit] = useState(40);
   const [selected, setSelected] = useState<string | null>(null);
-  const [paste] = useRoot(pasteQuery, pasteId);
-  const [rows, { status }] = useRoot(pasteHistoryQuery, { pasteId, limit }, currentQueryContext());
+  const [paste] = useSqlQuery(pasteQuery, pasteId);
+  const [rows, { status }] = useSqlQuery(pasteHistoryQuery, { pasteId, limit });
   return <section className="paste-history">
     <p><Link to="/paste/$id" params={{ id: pasteId }}>← Back to paste</Link></p>
     <h1>Edit history{paste?.title ? `: ${paste.title}` : ""}</h1>
@@ -37,7 +36,7 @@ function History({ pasteId }: { pasteId: string }) {
   </section>;
 }
 function Revision({ pasteId, revisionId, paste }: { pasteId: string; revisionId: string; paste: PasteDetailRow }) {
-  const [revision] = useRoot(pasteRevisionQuery, { pasteId, id: revisionId }, currentQueryContext());
+  const [revision] = useSqlQuery(pasteRevisionQuery, { pasteId, id: revisionId });
   if (!revision) return <p>Loading revision…</p>;
   const sourceOnly = revision.language === "jsx" || revision.language === "tsx";
   return <article className="paste-document"><h2>{revision.title || "Untitled"}</h2>

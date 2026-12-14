@@ -12,7 +12,7 @@ import {
   attachmentUrl,
   isPreviewableImage,
 } from "../lib/attachments.ts";
-import { app } from "../rindle-client.ts";
+import { app } from "../db/client.ts";
 import { AddToCollection } from "./AddToCollection.tsx";
 import { ThoughtComposer, type EditableThought } from "./ThoughtComposer.tsx";
 
@@ -106,13 +106,13 @@ export function ThoughtCard({
     }
   }
 
-  function deleteThought() {
+  async function deleteThought() {
     const message = replyCount > 0
       ? `Delete this thought and its ${replyCount} ${replyCount === 1 ? "reply" : "replies"}?`
       : "Delete this thought?";
     if (!window.confirm(message)) return;
     try {
-      app.mutate.deleteThought({ id: thought.id });
+      await app.mutate.deleteThought({ id: thought.id });
       onDeleted?.(thought);
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : "Could not delete this thought.");

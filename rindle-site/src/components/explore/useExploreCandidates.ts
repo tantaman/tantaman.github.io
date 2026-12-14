@@ -1,8 +1,7 @@
 import { useMemo } from "react";
-import { useRoot } from "@rindle/react";
 
 import type { ExploreNodeRow } from "../../schema.local.ts";
-import { currentQueryContext } from "../../rindle-client.ts";
+import { useSqlQuery } from "../../db/react.tsx";
 import { thoughtEpochMs } from "../../lib/thoughts.ts";
 import {
   EXPLORE_CONNECTION_LIMIT,
@@ -123,7 +122,6 @@ function timeEvidence(deltaMs: number): string {
 }
 
 export function useExploreCandidates(focusNode: ExploreNodeRow | null, focusItem: ExploreItem | null) {
-  const context = currentQueryContext();
   const thoughtId = focusNode?.itemKind === "thought" ? focusNode.itemId : EMPTY_ID;
   const pasteId = focusNode?.itemKind === "paste" ? focusNode.itemId : EMPTY_ID;
   const itemArgs = {
@@ -137,21 +135,19 @@ export function useExploreCandidates(focusNode: ExploreNodeRow | null, focusItem
     limit: EXPLORE_NEARBY_LIMIT,
   };
 
-  const [rawThoughtConnections, thoughtState] = useRoot(
+  const [rawThoughtConnections, thoughtState] = useSqlQuery(
     exploreThoughtConnectionsQuery,
     { id: thoughtId, limit: EXPLORE_CONNECTION_LIMIT },
-    context,
   );
-  const [rawPasteConnections, pasteState] = useRoot(
+  const [rawPasteConnections, pasteState] = useSqlQuery(
     explorePasteConnectionsQuery,
     { id: pasteId, limit: EXPLORE_CONNECTION_LIMIT },
-    context,
   );
-  const [rawClusters, clusterState] = useRoot(exploreClustersQuery, itemArgs, context);
-  const [rawCurated, curatedState] = useRoot(exploreCuratedConnectionsQuery, itemArgs, context);
-  const [nearbyThoughts, nearbyThoughtState] = useRoot(exploreNearbyThoughtsQuery, nearbyArgs, context);
-  const [nearbyPosts, nearbyPostState] = useRoot(exploreNearbyPostsQuery, nearbyArgs);
-  const [nearbyPastes, nearbyPasteState] = useRoot(exploreNearbyPastesQuery, nearbyArgs, context);
+  const [rawClusters, clusterState] = useSqlQuery(exploreClustersQuery, itemArgs);
+  const [rawCurated, curatedState] = useSqlQuery(exploreCuratedConnectionsQuery, itemArgs);
+  const [nearbyThoughts, nearbyThoughtState] = useSqlQuery(exploreNearbyThoughtsQuery, nearbyArgs);
+  const [nearbyPosts, nearbyPostState] = useSqlQuery(exploreNearbyPostsQuery, nearbyArgs);
+  const [nearbyPastes, nearbyPasteState] = useSqlQuery(exploreNearbyPastesQuery, nearbyArgs);
 
   const direct = useMemo(() => {
     const rows: ExploreCandidate[] = [];

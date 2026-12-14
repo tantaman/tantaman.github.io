@@ -19,6 +19,7 @@ import { Route as ShellIndexRouteImport } from './routes/_shell.index'
 import { Route as ShellSlugRouteImport } from './routes/_shell.$slug'
 import { Route as ShellWriteRouteImport } from './routes/_shell.write'
 import { Route as ApiAttachmentsRouteImport } from './routes/api.attachments'
+import { Route as ApiMutateRouteImport } from './routes/api.mutate'
 import { Route as PasteIndexRouteImport } from './routes/paste.index'
 import { Route as PasteIdRouteImport } from './routes/paste.$id'
 import { Route as PasteAllRouteImport } from './routes/paste.all'
@@ -37,10 +38,9 @@ import { Route as ApiAttachmentsIndexRouteImport } from './routes/api.attachment
 import { Route as ApiAttachmentsSplatRouteImport } from './routes/api.attachments.$'
 import { Route as ApiAuthSplatRouteImport } from './routes/api.auth.$'
 import { Route as ApiAuthDevLoginRouteImport } from './routes/api.auth.dev-login'
+import { Route as ApiDbSplatRouteImport } from './routes/api.db.$'
 import { Route as ApiDhaReportsRouteImport } from './routes/api.dha.reports'
-import { Route as ApiRindleMutateRouteImport } from './routes/api.rindle.mutate'
-import { Route as ApiRindleQueryRouteImport } from './routes/api.rindle.query'
-import { Route as ApiRindleReadRouteImport } from './routes/api.rindle.read'
+import { Route as ApiPasteIdRouteImport } from './routes/api.paste.$id'
 import { Route as PasteIdIndexRouteImport } from './routes/paste.$id.index'
 import { Route as PasteIdDiffRouteImport } from './routes/paste.$id.diff'
 import { Route as PasteIdEditRouteImport } from './routes/paste.$id.edit'
@@ -54,6 +54,8 @@ import { Route as ThoughtsFramingsIndexRouteImport } from './routes/thoughts.fra
 import { Route as ThoughtsFramingsIdRouteImport } from './routes/thoughts.framings.$id'
 import { Route as ThoughtsTIdRouteImport } from './routes/thoughts.t.$id'
 import { Route as ApiDhaReportsDateRouteImport } from './routes/api.dha.reports.$date'
+import { Route as ApiPasteIdCommentsRouteImport } from './routes/api.paste.$id.comments'
+import { Route as ApiPasteIdDiffRouteImport } from './routes/api.paste.$id.diff'
 import { Route as PasteIdFileNameRouteImport } from './routes/paste.$id.file.$name'
 import { Route as PasteIdFileNameDeleteRouteImport } from './routes/paste.$id.file.$name.delete'
 
@@ -104,6 +106,11 @@ const ShellWriteRoute = ShellWriteRouteImport.update({
 const ApiAttachmentsRoute = ApiAttachmentsRouteImport.update({
   id: '/api/attachments',
   path: '/api/attachments',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMutateRoute = ApiMutateRouteImport.update({
+  id: '/api/mutate',
+  path: '/api/mutate',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PasteIndexRoute = PasteIndexRouteImport.update({
@@ -196,24 +203,19 @@ const ApiAuthDevLoginRoute = ApiAuthDevLoginRouteImport.update({
   path: '/api/auth/dev-login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiDbSplatRoute = ApiDbSplatRouteImport.update({
+  id: '/api/db/$',
+  path: '/api/db/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiDhaReportsRoute = ApiDhaReportsRouteImport.update({
   id: '/api/dha/reports',
   path: '/api/dha/reports',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiRindleMutateRoute = ApiRindleMutateRouteImport.update({
-  id: '/api/rindle/mutate',
-  path: '/api/rindle/mutate',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiRindleQueryRoute = ApiRindleQueryRouteImport.update({
-  id: '/api/rindle/query',
-  path: '/api/rindle/query',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ApiRindleReadRoute = ApiRindleReadRouteImport.update({
-  id: '/api/rindle/read',
-  path: '/api/rindle/read',
+const ApiPasteIdRoute = ApiPasteIdRouteImport.update({
+  id: '/api/paste/$id',
+  path: '/api/paste/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PasteIdIndexRoute = PasteIdIndexRouteImport.update({
@@ -281,6 +283,16 @@ const ApiDhaReportsDateRoute = ApiDhaReportsDateRouteImport.update({
   path: '/$date',
   getParentRoute: () => ApiDhaReportsRoute,
 } as any)
+const ApiPasteIdCommentsRoute = ApiPasteIdCommentsRouteImport.update({
+  id: '/comments',
+  path: '/comments',
+  getParentRoute: () => ApiPasteIdRoute,
+} as any)
+const ApiPasteIdDiffRoute = ApiPasteIdDiffRouteImport.update({
+  id: '/diff',
+  path: '/diff',
+  getParentRoute: () => ApiPasteIdRoute,
+} as any)
 const PasteIdFileNameRoute = PasteIdFileNameRouteImport.update({
   id: '/file/$name',
   path: '/file/$name',
@@ -302,6 +314,7 @@ export interface FileRoutesByFullPath {
   '/$slug': typeof ShellSlugRoute
   '/write': typeof ShellWriteRoute
   '/api/attachments': typeof ApiAttachmentsRouteWithChildren
+  '/api/mutate': typeof ApiMutateRoute
   '/paste/$id': typeof PasteIdRouteWithChildren
   '/paste/all': typeof PasteAllRoute
   '/paste/files': typeof PasteFilesRoute
@@ -319,10 +332,9 @@ export interface FileRoutesByFullPath {
   '/api/attachments/$': typeof ApiAttachmentsSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/auth/dev-login': typeof ApiAuthDevLoginRoute
+  '/api/db/$': typeof ApiDbSplatRoute
   '/api/dha/reports': typeof ApiDhaReportsRouteWithChildren
-  '/api/rindle/mutate': typeof ApiRindleMutateRoute
-  '/api/rindle/query': typeof ApiRindleQueryRoute
-  '/api/rindle/read': typeof ApiRindleReadRoute
+  '/api/paste/$id': typeof ApiPasteIdRouteWithChildren
   '/paste/$id/diff': typeof PasteIdDiffRoute
   '/paste/$id/edit': typeof PasteIdEditRoute
   '/paste/$id/files': typeof PasteIdFilesRoute
@@ -337,6 +349,8 @@ export interface FileRoutesByFullPath {
   '/paste/$id/': typeof PasteIdIndexRoute
   '/thoughts/framings/': typeof ThoughtsFramingsIndexRoute
   '/api/dha/reports/$date': typeof ApiDhaReportsDateRoute
+  '/api/paste/$id/comments': typeof ApiPasteIdCommentsRoute
+  '/api/paste/$id/diff': typeof ApiPasteIdDiffRoute
   '/paste/$id/file/$name': typeof PasteIdFileNameRouteWithChildren
   '/paste/$id/file/$name/delete': typeof PasteIdFileNameDeleteRoute
 }
@@ -346,6 +360,7 @@ export interface FileRoutesByTo {
   '/search': typeof SearchRoute
   '/$slug': typeof ShellSlugRoute
   '/write': typeof ShellWriteRoute
+  '/api/mutate': typeof ApiMutateRoute
   '/paste/all': typeof PasteAllRoute
   '/paste/files': typeof PasteFilesRoute
   '/thoughts/$id': typeof ThoughtsIdRoute
@@ -363,10 +378,9 @@ export interface FileRoutesByTo {
   '/api/attachments/$': typeof ApiAttachmentsSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/auth/dev-login': typeof ApiAuthDevLoginRoute
+  '/api/db/$': typeof ApiDbSplatRoute
   '/api/dha/reports': typeof ApiDhaReportsRouteWithChildren
-  '/api/rindle/mutate': typeof ApiRindleMutateRoute
-  '/api/rindle/query': typeof ApiRindleQueryRoute
-  '/api/rindle/read': typeof ApiRindleReadRoute
+  '/api/paste/$id': typeof ApiPasteIdRouteWithChildren
   '/paste/$id/diff': typeof PasteIdDiffRoute
   '/paste/$id/edit': typeof PasteIdEditRoute
   '/paste/$id/files': typeof PasteIdFilesRoute
@@ -381,6 +395,8 @@ export interface FileRoutesByTo {
   '/paste/$id': typeof PasteIdIndexRoute
   '/thoughts/framings': typeof ThoughtsFramingsIndexRoute
   '/api/dha/reports/$date': typeof ApiDhaReportsDateRoute
+  '/api/paste/$id/comments': typeof ApiPasteIdCommentsRoute
+  '/api/paste/$id/diff': typeof ApiPasteIdDiffRoute
   '/paste/$id/file/$name': typeof PasteIdFileNameRouteWithChildren
   '/paste/$id/file/$name/delete': typeof PasteIdFileNameDeleteRoute
 }
@@ -395,6 +411,7 @@ export interface FileRoutesById {
   '/_shell/$slug': typeof ShellSlugRoute
   '/_shell/write': typeof ShellWriteRoute
   '/api/attachments': typeof ApiAttachmentsRouteWithChildren
+  '/api/mutate': typeof ApiMutateRoute
   '/paste/$id': typeof PasteIdRouteWithChildren
   '/paste/all': typeof PasteAllRoute
   '/paste/files': typeof PasteFilesRoute
@@ -413,10 +430,9 @@ export interface FileRoutesById {
   '/api/attachments/$': typeof ApiAttachmentsSplatRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/auth/dev-login': typeof ApiAuthDevLoginRoute
+  '/api/db/$': typeof ApiDbSplatRoute
   '/api/dha/reports': typeof ApiDhaReportsRouteWithChildren
-  '/api/rindle/mutate': typeof ApiRindleMutateRoute
-  '/api/rindle/query': typeof ApiRindleQueryRoute
-  '/api/rindle/read': typeof ApiRindleReadRoute
+  '/api/paste/$id': typeof ApiPasteIdRouteWithChildren
   '/paste/$id/diff': typeof PasteIdDiffRoute
   '/paste/$id/edit': typeof PasteIdEditRoute
   '/paste/$id/files': typeof PasteIdFilesRoute
@@ -431,6 +447,8 @@ export interface FileRoutesById {
   '/paste/$id/': typeof PasteIdIndexRoute
   '/thoughts/framings/': typeof ThoughtsFramingsIndexRoute
   '/api/dha/reports/$date': typeof ApiDhaReportsDateRoute
+  '/api/paste/$id/comments': typeof ApiPasteIdCommentsRoute
+  '/api/paste/$id/diff': typeof ApiPasteIdDiffRoute
   '/paste/$id/file/$name': typeof PasteIdFileNameRouteWithChildren
   '/paste/$id/file/$name/delete': typeof PasteIdFileNameDeleteRoute
 }
@@ -446,6 +464,7 @@ export interface FileRouteTypes {
     | '/$slug'
     | '/write'
     | '/api/attachments'
+    | '/api/mutate'
     | '/paste/$id'
     | '/paste/all'
     | '/paste/files'
@@ -463,10 +482,9 @@ export interface FileRouteTypes {
     | '/api/attachments/$'
     | '/api/auth/$'
     | '/api/auth/dev-login'
+    | '/api/db/$'
     | '/api/dha/reports'
-    | '/api/rindle/mutate'
-    | '/api/rindle/query'
-    | '/api/rindle/read'
+    | '/api/paste/$id'
     | '/paste/$id/diff'
     | '/paste/$id/edit'
     | '/paste/$id/files'
@@ -481,6 +499,8 @@ export interface FileRouteTypes {
     | '/paste/$id/'
     | '/thoughts/framings/'
     | '/api/dha/reports/$date'
+    | '/api/paste/$id/comments'
+    | '/api/paste/$id/diff'
     | '/paste/$id/file/$name'
     | '/paste/$id/file/$name/delete'
   fileRoutesByTo: FileRoutesByTo
@@ -490,6 +510,7 @@ export interface FileRouteTypes {
     | '/search'
     | '/$slug'
     | '/write'
+    | '/api/mutate'
     | '/paste/all'
     | '/paste/files'
     | '/thoughts/$id'
@@ -507,10 +528,9 @@ export interface FileRouteTypes {
     | '/api/attachments/$'
     | '/api/auth/$'
     | '/api/auth/dev-login'
+    | '/api/db/$'
     | '/api/dha/reports'
-    | '/api/rindle/mutate'
-    | '/api/rindle/query'
-    | '/api/rindle/read'
+    | '/api/paste/$id'
     | '/paste/$id/diff'
     | '/paste/$id/edit'
     | '/paste/$id/files'
@@ -525,6 +545,8 @@ export interface FileRouteTypes {
     | '/paste/$id'
     | '/thoughts/framings'
     | '/api/dha/reports/$date'
+    | '/api/paste/$id/comments'
+    | '/api/paste/$id/diff'
     | '/paste/$id/file/$name'
     | '/paste/$id/file/$name/delete'
   id:
@@ -538,6 +560,7 @@ export interface FileRouteTypes {
     | '/_shell/$slug'
     | '/_shell/write'
     | '/api/attachments'
+    | '/api/mutate'
     | '/paste/$id'
     | '/paste/all'
     | '/paste/files'
@@ -556,10 +579,9 @@ export interface FileRouteTypes {
     | '/api/attachments/$'
     | '/api/auth/$'
     | '/api/auth/dev-login'
+    | '/api/db/$'
     | '/api/dha/reports'
-    | '/api/rindle/mutate'
-    | '/api/rindle/query'
-    | '/api/rindle/read'
+    | '/api/paste/$id'
     | '/paste/$id/diff'
     | '/paste/$id/edit'
     | '/paste/$id/files'
@@ -574,6 +596,8 @@ export interface FileRouteTypes {
     | '/paste/$id/'
     | '/thoughts/framings/'
     | '/api/dha/reports/$date'
+    | '/api/paste/$id/comments'
+    | '/api/paste/$id/diff'
     | '/paste/$id/file/$name'
     | '/paste/$id/file/$name/delete'
   fileRoutesById: FileRoutesById
@@ -586,12 +610,12 @@ export interface RootRouteChildren {
   SearchRoute: typeof SearchRoute
   ThoughtsRoute: typeof ThoughtsRouteWithChildren
   ApiAttachmentsRoute: typeof ApiAttachmentsRouteWithChildren
+  ApiMutateRoute: typeof ApiMutateRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiAuthDevLoginRoute: typeof ApiAuthDevLoginRoute
+  ApiDbSplatRoute: typeof ApiDbSplatRoute
   ApiDhaReportsRoute: typeof ApiDhaReportsRouteWithChildren
-  ApiRindleMutateRoute: typeof ApiRindleMutateRoute
-  ApiRindleQueryRoute: typeof ApiRindleQueryRoute
-  ApiRindleReadRoute: typeof ApiRindleReadRoute
+  ApiPasteIdRoute: typeof ApiPasteIdRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
@@ -664,6 +688,13 @@ declare module '@tanstack/react-router' {
       path: '/api/attachments'
       fullPath: '/api/attachments'
       preLoaderRoute: typeof ApiAttachmentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mutate': {
+      id: '/api/mutate'
+      path: '/api/mutate'
+      fullPath: '/api/mutate'
+      preLoaderRoute: typeof ApiMutateRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/paste/': {
@@ -792,6 +823,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthDevLoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/db/$': {
+      id: '/api/db/$'
+      path: '/api/db/$'
+      fullPath: '/api/db/$'
+      preLoaderRoute: typeof ApiDbSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/dha/reports': {
       id: '/api/dha/reports'
       path: '/api/dha/reports'
@@ -799,25 +837,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiDhaReportsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/rindle/mutate': {
-      id: '/api/rindle/mutate'
-      path: '/api/rindle/mutate'
-      fullPath: '/api/rindle/mutate'
-      preLoaderRoute: typeof ApiRindleMutateRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/rindle/query': {
-      id: '/api/rindle/query'
-      path: '/api/rindle/query'
-      fullPath: '/api/rindle/query'
-      preLoaderRoute: typeof ApiRindleQueryRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/api/rindle/read': {
-      id: '/api/rindle/read'
-      path: '/api/rindle/read'
-      fullPath: '/api/rindle/read'
-      preLoaderRoute: typeof ApiRindleReadRouteImport
+    '/api/paste/$id': {
+      id: '/api/paste/$id'
+      path: '/api/paste/$id'
+      fullPath: '/api/paste/$id'
+      preLoaderRoute: typeof ApiPasteIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/paste/$id/': {
@@ -910,6 +934,20 @@ declare module '@tanstack/react-router' {
       fullPath: '/api/dha/reports/$date'
       preLoaderRoute: typeof ApiDhaReportsDateRouteImport
       parentRoute: typeof ApiDhaReportsRoute
+    }
+    '/api/paste/$id/comments': {
+      id: '/api/paste/$id/comments'
+      path: '/comments'
+      fullPath: '/api/paste/$id/comments'
+      preLoaderRoute: typeof ApiPasteIdCommentsRouteImport
+      parentRoute: typeof ApiPasteIdRoute
+    }
+    '/api/paste/$id/diff': {
+      id: '/api/paste/$id/diff'
+      path: '/diff'
+      fullPath: '/api/paste/$id/diff'
+      preLoaderRoute: typeof ApiPasteIdDiffRouteImport
+      parentRoute: typeof ApiPasteIdRoute
     }
     '/paste/$id/file/$name': {
       id: '/paste/$id/file/$name'
@@ -1061,6 +1099,20 @@ const ApiDhaReportsRouteWithChildren = ApiDhaReportsRoute._addFileChildren(
   ApiDhaReportsRouteChildren,
 )
 
+interface ApiPasteIdRouteChildren {
+  ApiPasteIdCommentsRoute: typeof ApiPasteIdCommentsRoute
+  ApiPasteIdDiffRoute: typeof ApiPasteIdDiffRoute
+}
+
+const ApiPasteIdRouteChildren: ApiPasteIdRouteChildren = {
+  ApiPasteIdCommentsRoute: ApiPasteIdCommentsRoute,
+  ApiPasteIdDiffRoute: ApiPasteIdDiffRoute,
+}
+
+const ApiPasteIdRouteWithChildren = ApiPasteIdRoute._addFileChildren(
+  ApiPasteIdRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   ShellRoute: ShellRouteWithChildren,
   ExploreRoute: ExploreRoute,
@@ -1069,12 +1121,12 @@ const rootRouteChildren: RootRouteChildren = {
   SearchRoute: SearchRoute,
   ThoughtsRoute: ThoughtsRouteWithChildren,
   ApiAttachmentsRoute: ApiAttachmentsRouteWithChildren,
+  ApiMutateRoute: ApiMutateRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiAuthDevLoginRoute: ApiAuthDevLoginRoute,
+  ApiDbSplatRoute: ApiDbSplatRoute,
   ApiDhaReportsRoute: ApiDhaReportsRouteWithChildren,
-  ApiRindleMutateRoute: ApiRindleMutateRoute,
-  ApiRindleQueryRoute: ApiRindleQueryRoute,
-  ApiRindleReadRoute: ApiRindleReadRoute,
+  ApiPasteIdRoute: ApiPasteIdRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

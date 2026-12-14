@@ -3,13 +3,11 @@
 
 import type { CSSProperties } from "react";
 import { Link } from "@tanstack/react-router";
-import { useFragment } from "@rindle/react";
 
-import { PostCardFragment } from "./PostCard.queries.ts";
 import type { PostCardRef } from "./PostCard.queries.ts";
 
 export function FeaturedPostCard({ post, priority = false }: { post: PostCardRef; priority?: boolean }) {
-  const data = useFragment(PostCardFragment, post);
+  const data = post;
   if (!data) return null;
 
   const semanticColor = data.color && /^#[0-9a-f]{6}$/i.test(data.color) ? data.color : undefined;

@@ -9,20 +9,18 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import { useRoot } from "@rindle/react";
-import type { ResultType } from "@rindle/react";
-
+import { useSqlQuery } from "../db/react.tsx";
+import type { QueryStatus } from "../db/types.ts";
 import {
   THOUGHTS_MAX_LIMIT,
   THOUGHTS_PAGE_SIZE,
   thoughtsQuery,
 } from "./ThoughtCard.queries.ts";
 import type { ThoughtCardData } from "./ThoughtCard.tsx";
-import { currentQueryContext } from "../rindle-client.ts";
 
 interface ThoughtsFeedValue {
   thoughts: readonly ThoughtCardData[];
-  status: ResultType;
+  status: QueryStatus;
   isAdmin: boolean;
   hasMore: boolean;
   loadMore: () => void;
@@ -38,7 +36,7 @@ export function ThoughtsFeedProvider({
   isAdmin: boolean;
 }) {
   const [limit, setLimit] = useState(THOUGHTS_PAGE_SIZE);
-  const [rows, { status }] = useRoot(thoughtsQuery, { limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(thoughtsQuery, { limit });
   return (
     <ThoughtsFeedLease rows={rows} status={status} limit={limit} setLimit={setLimit} isAdmin={isAdmin}>
       {children}
@@ -55,7 +53,7 @@ function ThoughtsFeedLease({
   children,
 }: {
   rows: readonly ThoughtCardData[];
-  status: ResultType;
+  status: QueryStatus;
   limit: number;
   setLimit: Dispatch<SetStateAction<number>>;
   isAdmin: boolean;

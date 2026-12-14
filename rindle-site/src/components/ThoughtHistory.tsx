@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { ulid } from "ulid";
 
 import { formatThoughtTime, hashThoughtBody, thoughtTagArgs } from "../lib/thoughts.ts";
-import { app } from "../rindle-client.ts";
+import { app } from "../db/client.ts";
 import type { EditableThought } from "./ThoughtComposer.tsx";
 
 interface ThoughtHistoryRow {
@@ -58,7 +58,7 @@ export function ThoughtHistory({ thought, updatedAt, history, isAdmin }: Thought
     setError(null);
     try {
       const bodyHash = await hashThoughtBody(selected.body);
-      app.mutate.editThought({
+      await app.mutate.editThought({
         id: thought.id,
         expectedVersion: thought.version,
         historyId: ulid(),

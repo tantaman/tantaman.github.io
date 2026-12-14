@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 
 import { authClient } from "../auth-client.ts";
 import { AddToCollection } from "../components/AddToCollection.tsx";
@@ -8,19 +7,20 @@ import { pasteQuery, type PasteDetailRow } from "../components/Paste.queries.ts"
 import { PasteAttachments } from "../components/PasteAttachments.tsx";
 import { PasteBody } from "../components/PasteBody.tsx";
 import { PasteComments } from "../components/PasteComments.tsx";
+import { app } from "../db/client.ts";
+import { useSqlQuery } from "../db/react.tsx";
+import { db } from "../db/tanstack.ts";
 import { pasteDate } from "../lib/paste.ts";
-import { app } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
 import { useHydrated } from "../lib/hydration.ts";
 
 export const Route = createFileRoute("/paste/$id/")({
-  loader: rindle.loader({ query: ({ params }) => pasteQuery(params.id) }),
+  loader: db.loader({ query: ({ params }) => pasteQuery(params.id) }),
   component: PasteDetail,
 });
 
 function PasteDetail() {
   const { id } = Route.useParams();
-  const [paste, { status }] = useRoot(pasteQuery, id);
+  const [paste, { status }] = useSqlQuery(pasteQuery, id);
   const renderedRef = useRef({ id, paste });
   if (renderedRef.current.id !== id || paste || status === "complete") renderedRef.current = { id, paste };
   const rendered = renderedRef.current.paste;
@@ -64,7 +64,7 @@ function PasteDocument({ paste }: { paste: PasteDetailRow }) {
 
     setActionError(null);
     try {
-      app.mutate.deletePaste({ id: paste.id });
+      await app.mutate.deletePaste({ id: paste.id });
       if (parent) {
         await navigate({ to: "/paste/$id", params: { id: parent.id } });
       } else {

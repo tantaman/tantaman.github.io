@@ -5,12 +5,11 @@ import {
   ENRICHMENT_PAGE_SIZE,
   thoughtLocationsQuery,
 } from "../components/ThoughtEnrichment.queries.ts";
-import { currentQueryContext } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
+import { db } from "../db/tanstack.ts";
 
 export const Route = createFileRoute("/thoughts/locations")({
-  loader: rindle.loader({
-    query: () => thoughtLocationsQuery({ limit: ENRICHMENT_PAGE_SIZE }, currentQueryContext()),
+  loader: db.loader({
+    query: () => thoughtLocationsQuery({ limit: ENRICHMENT_PAGE_SIZE }),
   }),
   component: LocationsEnrichmentView,
 });

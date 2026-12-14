@@ -1,42 +1,54 @@
-// SSR preload — the server-side counterpart to the in-browser engine. On the first visit the route
-// loader runs HERE (the server) and reads each first-paint query ONCE through the app authority
-// (server/app-api.ts) — the SAME `createAppApi` factory the /api/rindle server route uses, called
-// IN-PROCESS (no HTTP hop) because SSR and the API now share one server. The authority resolves
-// `(name, args)` → AST itself; the loader never ships a raw AST. It returns the dehydrated snapshot
-// for the HTML, `rindle.Provider` hydrates it for an instant correct first paint, then the wasm engine
-// boots and the live `subscribe` reconciles.
+// Server-side SSR query preloader backed by the warm per-isolate `sqlite-mvcc` handle.
 //
-// This is a STRICTLY server-side module: it builds the daemon client and reads `process.env`, so it is
-// imported ONLY by the TanStack adapter's server-side preload callback (a dynamic import), keeping it
-// out of the client bundle. It never imports the engine.
+// SSR reads run under an anonymous principal (`admin: false`) so public HTML never embeds private
+// thoughts, framings, or unlisted paste feeds. Exact-ID paste capability queries (`paste`,
+// `pasteDiff`, `pasteComments`) opt into `capabilityRead: true` so direct SSR visits to an unlisted
+// `/paste/<id>` URL render on first paint.
 
-import { createServerStore, type DehydratedState, type OneShotQueryFn, type OneShotResult, type Query } from "@rindle/client";
-import type { ApiContext } from "@rindle/api-server";
+import { withServerRead } from "../server/db/server-db.ts";
+import type { BoundQuery, DehydratedSeed, SqlRunner } from "./db/types.ts";
 
-import { createAppApi, resolveRindle } from "../server/app-api.ts";
-import type { User } from "../server/app-api.ts";
-import { schema } from "../shared/app-def.ts";
+const CAPABILITY_QUERY_NAMES = new Set(["paste", "pasteDiff", "pasteComments"]);
 
-// SSR reads are PUBLIC (the authority's `authorizeQuery` allows anonymous), so the server reads the
-// first-paint views under no principal. The browser's real per-tab handle takes over on the live
-// subscribe after hydration.
-const SSR_USER: User = undefined;
+export async function preloadQueries(
+  queries: readonly BoundQuery<any, any>[],
+): Promise<DehydratedSeed> {
+  const entries: Record<string, unknown> = {};
+  if (queries.length === 0) return { __mvccSeed: true, entries };
 
-/** The one-shot read the server Store calls per preloaded query: resolve the NAMED query through the
- *  authority IN-PROCESS — the same path as the HTTP /api/rindle/read, minus the network round trip —
- *  and hand back the assembled current view. */
-const readInProcess: OneShotQueryFn = async ({ name, args }): Promise<OneShotResult> => {
-  const api = createAppApi(resolveRindle(process.env));
-  const context: ApiContext<User> = { user: SSR_USER, request: undefined };
-  return (await api.handleReadJson({ name, args }, context)) as OneShotResult;
-};
+  const needsPrivate = queries.some((q) => CAPABILITY_QUERY_NAMES.has(q.def.name));
 
-/** Preload the given NAMED queries through the authority and return the dehydrated first-paint cache to
- *  embed in the HTML. Call from a route loader (server only). `preloadAll` degrades a failed read to no
- *  seed for that query (the live engine fills it in after hydration) rather than breaking the whole page. */
-export async function preloadRindle(queries: Array<Query<any, any, any>>): Promise<DehydratedState> {
-  return createServerStore(schema, { query: readInProcess }).preloadAll(queries, {
-    onError: (_query, err) =>
-      console.error("[ssr] preload failed; rendering this query without its first-paint seed:", err instanceof Error ? err.message : err),
-  });
+  await withServerRead(
+    async (db) => {
+      const publicRunner: SqlRunner = {
+        query: (sql, params) => db.query(sql, params),
+        queryOne: (sql, params) => db.queryOne(sql, params),
+        admin: false,
+        isBrowser: false,
+        capabilityRead: false,
+      };
+      const capabilityRunner: SqlRunner = {
+        query: (sql, params) => db.query(sql, params),
+        queryOne: (sql, params) => db.queryOne(sql, params),
+        admin: false,
+        isBrowser: false,
+        capabilityRead: true,
+      };
+
+      for (const bound of queries) {
+        const runner = CAPABILITY_QUERY_NAMES.has(bound.def.name) ? capabilityRunner : publicRunner;
+        try {
+          entries[bound.key] = await bound.def.run(runner, bound.args);
+        } catch (err) {
+          console.error(
+            `[ssr] preload failed for ${bound.def.name}; rendering without first-paint seed:`,
+            err instanceof Error ? err.message : err,
+          );
+        }
+      }
+    },
+    { includePrivate: needsPrivate },
+  );
+
+  return { __mvccSeed: true, entries };
 }

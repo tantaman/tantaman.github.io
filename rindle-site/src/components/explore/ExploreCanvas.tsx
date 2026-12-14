@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRoot } from "@rindle/react";
 import {
   Background,
   Controls,
@@ -14,10 +13,10 @@ import {
 import "@xyflow/react/dist/style.css";
 
 import type { ExploreNodeRow } from "../../schema.local.ts";
+import { useSqlQuery } from "../../db/react.tsx";
 import { formatDate, parseList } from "../../lib/format.ts";
 import { pasteDate } from "../../lib/paste.ts";
 import { formatThoughtTime, thoughtEpochMs } from "../../lib/thoughts.ts";
-import { currentQueryContext } from "../../rindle-client.ts";
 import {
   explorePastesByIdsQuery,
   explorePostsByIdsQuery,
@@ -85,10 +84,9 @@ export function ExploreCanvas() {
     for (const kind of Object.keys(grouped) as ExploreItemKind[]) grouped[kind].sort();
     return grouped;
   }, [graph.nodes]);
-  const context = currentQueryContext();
-  const [thoughts] = useRoot(exploreThoughtsByIdsQuery, { ids: ids.thought }, context);
-  const [posts] = useRoot(explorePostsByIdsQuery, { ids: ids.post });
-  const [pastes] = useRoot(explorePastesByIdsQuery, { ids: ids.paste }, context);
+  const [thoughts] = useSqlQuery(exploreThoughtsByIdsQuery, { ids: ids.thought });
+  const [posts] = useSqlQuery(explorePostsByIdsQuery, { ids: ids.post });
+  const [pastes] = useSqlQuery(explorePastesByIdsQuery, { ids: ids.paste });
 
   const items = useMemo(() => {
     const map = new Map<string, ExploreItem>();
@@ -111,7 +109,7 @@ export function ExploreCanvas() {
         kind: "post",
         id: row.id,
         title: row.title,
-        preview: truncate(row.description, 190),
+        preview: truncate(row.description ?? "", 190),
         timestamp: row.publishedAt,
         date: formatDate(row.date),
         color: row.color,

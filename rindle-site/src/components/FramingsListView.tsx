@@ -1,10 +1,10 @@
 import { useRef, useState, type ChangeEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 import { ulid } from "ulid";
 import { z } from "zod";
 
-import { app, currentQueryContext } from "../rindle-client.ts";
+import { app } from "../db/client.ts";
+import { useSqlQuery } from "../db/react.tsx";
 import { FRAMINGS_LIMIT, framingsQuery, type FramingsRow } from "./Framing.queries.ts";
 
 const importNode = z.object({
@@ -32,7 +32,7 @@ const importPayload = z.object({
 });
 
 export function FramingsListView({ isAdmin }: { isAdmin: boolean }) {
-  const [rows, { status }] = useRoot(framingsQuery, { limit: FRAMINGS_LIMIT }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(framingsQuery, { limit: FRAMINGS_LIMIT });
   const framings = rows.slice(0, FRAMINGS_LIMIT) as readonly FramingsRow[];
   const [name, setName] = useState("");
   const [isPrivate, setIsPrivate] = useState(false);
@@ -43,13 +43,13 @@ export function FramingsListView({ isAdmin }: { isAdmin: boolean }) {
   /** Which arrangement a new framing opens in is chosen at creation, because the two are used
    *  differently: a board is where you pile things quickly, a canvas is where you say how they
    *  relate. Either can be flipped to the other later without moving a row. */
-  function create(defaultView: "board" | "canvas") {
+  async function create(defaultView: "board" | "canvas") {
     const nextName = name.trim();
     if (!isAdmin || !nextName) return;
     const now = Date.now();
     const id = ulid();
     try {
-      app.mutate.createFraming({
+      await app.mutate.createFraming({
         framing: {
           id,
           name: nextName,
@@ -135,7 +135,7 @@ export function FramingsListView({ isAdmin }: { isAdmin: boolean }) {
           kind: edge.kind ?? null,
         }];
       });
-      app.mutate.importFraming({
+      await app.mutate.importFraming({
         framing: {
           id: framingId,
           name: parsed.name,
@@ -160,7 +160,7 @@ export function FramingsListView({ isAdmin }: { isAdmin: boolean }) {
     <section className="framings-view">
       <header className="thought-lane-head">
         <div><span>#f</span><h1>Framings</h1></div>
-        <p>Spatial arrangements of thoughts, essays, and other framings. Every canvas stays live as its Rindle views change.</p>
+        <p>Spatial arrangements of thoughts, essays, and other framings.</p>
       </header>
       {isAdmin ? (
         <form className="framings-create" onSubmit={(event) => { event.preventDefault(); create("board"); }}>

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRoot } from "@rindle/react";
 import {
   MarkerType,
   applyEdgeChanges,
@@ -13,7 +12,8 @@ import {
 } from "@xyflow/react";
 import { ulid } from "ulid";
 
-import { app, currentQueryContext } from "../../rindle-client.ts";
+import { app } from "../../db/client.ts";
+import { useSqlQuery } from "../../db/react.tsx";
 import { parseList } from "../../lib/format.ts";
 import { itemKey, type ItemKind } from "../../../shared/item-kinds.ts";
 import { resolveEnrichmentTarget } from "../ItemCard.tsx";
@@ -102,17 +102,15 @@ function toFlowEdge(
 }
 
 export function useFramingCanvas(framingId: string, isAdmin: boolean) {
-  const context = currentQueryContext();
-  const [rawDetail, { status }] = useRoot(framingQuery, framingId, context);
+  const [rawDetail, { status }] = useSqlQuery(framingQuery, framingId);
   const detail = rawDetail as unknown as FramingDetail | null;
   const [expansion, setExpansion] = useState<ExpansionRequest | null>(null);
-  const [rawConnections, { status: connectionStatus }] = useRoot(
+  const [rawConnections, { status: connectionStatus }] = useSqlQuery(
     framingThoughtConnectionsQuery,
     {
       id: expansion?.thoughtId ?? "",
       limit: FRAMING_CONNECTION_LIMIT,
     },
-    context,
   );
   const connections = rawConnections as unknown as ConnectionDetail | null;
 

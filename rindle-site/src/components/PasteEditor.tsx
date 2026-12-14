@@ -3,7 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { ulid } from "ulid";
 
 import type { PasteLanguage } from "../../shared/app-def.ts";
-import { app, onRejection } from "../rindle-client.ts";
+import { app } from "../db/client.ts";
 import { pasteLocalEmbed } from "../lib/paste-attachments.ts";
 import { attachmentMediaType } from "../lib/attachments.ts";
 import {
@@ -24,7 +24,7 @@ interface ForkSource {
   body: string;
   language: string;
   attachments?: readonly PasteAttachment[];
-  contentRevision?: string;
+  contentRevision?: string | null;
 }
 
 function knownLanguage(value: string): PasteLanguage {
@@ -71,26 +71,19 @@ export function PasteEditor({
       const attachments = await uploadThoughtFiles(fileController.files);
       if (editing) {
         const revisionId = ulid();
-        let rejected: string | null = null;
-        const unsubscribe = onRejection((envelope, reason) => {
-          if (envelope.name === "editPaste" && (envelope.args as { revisionId?: string }).revisionId === revisionId) rejected = reason;
+        await app.mutate.editPaste({
+          id,
+          revisionId,
+          expectedRevision,
+          updatedAt: Date.now(),
+          body,
+          excerpt: pasteExcerpt(body),
+          language,
+          title: extractPasteTitle(body, language),
+          attachments,
         });
-        try {
-          app.mutate.editPaste({ id, revisionId, expectedRevision, updatedAt: Date.now(), body, excerpt: pasteExcerpt(body), language, title: extractPasteTitle(body, language), attachments });
-          // Keep the editor and its draft until the named server read confirms this save.
-          const deadline = Date.now() + 15_000;
-          while (true) {
-            if (rejected) throw new Error(rejected);
-            const response = await fetch("/api/rindle/read", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "paste", args: id }), signal: AbortSignal.timeout(5_000) });
-            if (!response.ok) throw new Error("Could not confirm the save. Your text is still in the editor.");
-            const result = await response.json() as { rows?: { cols: { contentRevision?: string } }[] };
-            if (result.rows?.[0]?.cols.contentRevision === revisionId) break;
-            if (Date.now() >= deadline) throw new Error("The save is still pending. Your text is still in the editor; check the paste before retrying.");
-            await new Promise((resolve) => setTimeout(resolve, 250));
-          }
-        } finally { unsubscribe(); }
       } else {
-        app.mutate.createPaste({
+        await app.mutate.createPaste({
           attachments,
           paste: {
             id,

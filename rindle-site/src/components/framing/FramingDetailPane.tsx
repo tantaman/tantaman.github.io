@@ -1,8 +1,7 @@
 import { useEffect } from "react";
 import { Link } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 
-import { currentQueryContext } from "../../rindle-client.ts";
+import { useSqlQuery } from "../../db/react.tsx";
 import { ThoughtCard, type ThoughtCardData } from "../ThoughtCard.tsx";
 import { thoughtQuery } from "../ThoughtCard.queries.ts";
 
@@ -15,7 +14,7 @@ export function FramingDetailPane({
   isAdmin: boolean;
   onClose: () => void;
 }) {
-  const [thought, { status }] = useRoot(thoughtQuery, thoughtId, currentQueryContext());
+  const [thought, { status }] = useSqlQuery(thoughtQuery, thoughtId);
 
   useEffect(() => {
     const closeOnEscape = (event: KeyboardEvent) => {

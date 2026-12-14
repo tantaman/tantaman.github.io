@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useRoot } from "@rindle/react";
 
 import { authClient } from "../auth-client.ts";
 import {
@@ -10,13 +9,13 @@ import {
   type PasteListRow,
 } from "../components/Paste.queries.ts";
 import { PasteList } from "../components/PasteList.tsx";
+import { useSqlQuery } from "../db/react.tsx";
+import { db } from "../db/tanstack.ts";
 import { useHydrated } from "../lib/hydration.ts";
-import { currentQueryContext } from "../rindle-client.ts";
-import { rindle } from "../rindle-tanstack.ts";
 
 export const Route = createFileRoute("/paste/all")({
-  loader: rindle.loader({
-    query: () => pastesQuery({ limit: PASTES_PAGE_SIZE }, currentQueryContext()),
+  loader: db.loader({
+    query: () => pastesQuery({ limit: PASTES_PAGE_SIZE }),
   }),
   component: AllPastes,
 });
@@ -31,7 +30,7 @@ function AllPastes() {
 
 function PasteWindow({ admin = false }: { admin?: boolean }) {
   const [limit, setLimit] = useState(PASTES_PAGE_SIZE);
-  const [rows, { status }] = useRoot(pastesQuery, { limit }, currentQueryContext());
+  const [rows, { status }] = useSqlQuery(pastesQuery, { limit });
   return <PasteWindowView rows={rows} status={status} limit={limit} setLimit={setLimit} admin={admin} />;
 }
 

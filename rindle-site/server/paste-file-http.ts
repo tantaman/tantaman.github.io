@@ -1,20 +1,37 @@
-import { createSqlClient } from "@rindle/sql-client";
 import { ulid } from "ulid";
-import { createAppApi, httpErrorOf, resolveRindle } from "./app-api.ts";
 import { handleAttachment, handleAttachmentUpload } from "./attachment-http.ts";
+import { withServerRead } from "./db/server-db.ts";
+import { httpErrorOf, runAuthoritativeMutation } from "./mutations.ts";
 import { resolveSessionIdentity } from "./session.ts";
 
 /** Resolve the logical filename on every request; replacements never retain an immutable cache. */
 export async function handlePasteFile(request: Request, pasteId: string, fileName: string): Promise<Response> {
   try {
-    const connection = resolveRindle(process.env);
-    const sql = createSqlClient({ url: connection.url, authToken: connection.token });
-    const { results } = await sql.batch([{
-      sql: `SELECT a.storageKey FROM pasteAttachment a JOIN paste p ON p.id = a.pasteId
-            WHERE a.pasteId = ? AND a.fileName = ? ORDER BY a.createdAt DESC, a.id DESC LIMIT 1`,
-      args: [pasteId, fileName], wantRows: true,
-    }], { consistency: "strong" });
-    const key = results[0]?.rows[0]?.[0];
+    const row = await withServerRead(
+      async (db) => {
+        const pub = await db.queryOne<{ storageKey: string }>(
+          `SELECT a.storageKey
+           FROM main.pasteAttachment a
+           JOIN main.paste p ON p.id = a.pasteId
+           WHERE a.pasteId = ? AND a.fileName = ?
+           ORDER BY a.createdAt DESC, a.id DESC
+           LIMIT 1`,
+          [pasteId, fileName],
+        );
+        if (pub) return pub;
+        return db.queryOne<{ storageKey: string }>(
+          `SELECT a.storageKey
+           FROM priv.pasteAttachment a
+           JOIN priv.paste p ON p.id = a.pasteId
+           WHERE a.pasteId = ? AND a.fileName = ?
+           ORDER BY a.createdAt DESC, a.id DESC
+           LIMIT 1`,
+          [pasteId, fileName],
+        );
+      },
+      { includePrivate: true },
+    );
+    const key = row?.storageKey;
     if (typeof key !== "string") return new Response("Not found", { status: 404 });
     const url = new URL(request.url);
     const download = url.searchParams.has("download");
@@ -35,13 +52,13 @@ async function mutateFile(request: Request, name: string, args: unknown): Promis
   if (user?.role !== "admin") return new Response("Forbidden", { status: 403 });
   const origin = request.headers.get("Origin");
   if (origin !== new URL(request.url).origin) return new Response("Forbidden", { status: 403 });
-  const api = createAppApi(resolveRindle(process.env));
   try {
-    const result = await api.pushMutation({ user, request, envelope: {
-      clientID: `paste-file-http:${ulid()}`, mid: 1, name, args,
-    } });
-    return result.rejected ? Response.json({ error: result.reason }, { status: 400 }) : Response.json({ ok: true });
-  } finally { api.close(); }
+    const payload = await runAuthoritativeMutation(name, args, user);
+    return Response.json(payload);
+  } catch (error) {
+    const { status, message } = httpErrorOf(error);
+    return Response.json({ error: message }, { status: status >= 400 && status < 500 ? status : 400 });
+  }
 }
 
 export async function handlePasteFileDelete(request: Request, pasteId: string, fileName: string): Promise<Response> {

@@ -3,11 +3,11 @@
 // Runtime types generated with workerd@1.20260714.1 2026-07-21 nodejs_compat
 interface __BaseEnv_Env {
 	ATTACHMENTS_BUCKET: R2Bucket;
+	PUBLIC_DB_BUCKET: R2Bucket;
+	PRIVATE_DB_BUCKET: R2Bucket;
 	AUTH_DB: D1Database;
 	DHA_DB: D1Database;
 	AUTH_TRUSTED_ORIGINS: "https://tantaman.com,https://tantamanlands.tantaman.workers.dev";
-	RINDLE_URL: string;
-	RINDLE_DATABASE_TOKEN: string;
 	DHA_SECRET: string;
 	DHA_ADMIN_SECRET: string;
 	COLLAB_DOCS: DurableObjectNamespace<import("./src/worker-entry").EditorDoc>;
@@ -24,7 +24,7 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 	[Binding in keyof EnvType]: EnvType[Binding] extends string ? EnvType[Binding] : string;
 };
 declare namespace NodeJS {
-	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "AUTH_TRUSTED_ORIGINS" | "RINDLE_URL" | "RINDLE_DATABASE_TOKEN" | "DHA_SECRET" | "DHA_ADMIN_SECRET">> {}
+	interface ProcessEnv extends StringifyValues<Pick<Cloudflare.Env, "AUTH_TRUSTED_ORIGINS" | "DHA_SECRET" | "DHA_ADMIN_SECRET">> {}
 }
 
 // Begin runtime types

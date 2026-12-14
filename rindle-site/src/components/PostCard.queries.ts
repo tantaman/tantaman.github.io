@@ -1,72 +1,75 @@
-// Co-located with the post card on the blog index. Holds the per-card SELECTION (`PostCardFragment`)
-// AND the named root query over the post table (`postsQuery`). React-free, so the API authority and the
-// SSR loader can import it for query resolution without pulling in React.
+// Co-located with the post card on the blog index. React-free, shared by the browser Web Worker
+// and SSR loaders.
 //
-// The card deliberately does NOT select `html`/`body` (the big columns): fragment projection means the
-// index subscription ships only the card fields, never a post's rendered body. The detail view opens a
-// separate narrow read for the body (PostView.queries.ts).
+// Selects only lightweight card columns from `main.post` (never joining `main.postBody`), so
+// rendering the homepage reads only a few B+Tree pages.
 
-import { defineFragment, defineQuery } from "@rindle/client";
-import type { FragmentRef } from "@rindle/client";
 import { z } from "zod";
 
-import { post, q } from "../../shared/app-def.ts";
+import { defineSqlQuery } from "../db/types.ts";
 
-/** The blog-index card selection: enough to render a list entry — never the rendered `html`. `tags` is
- *  a JSON string (see the migration); the card parses it lazily. */
-export const PostCardFragment = defineFragment(post, (p) =>
-  p.select(
-    "id",
-    "title",
-    "date",
-    "publishedAt",
-    "description",
-    "thesis",
-    "tags",
-    "concern",
-    "author",
-    "form",
-    "kind",
-    "cardImage",
-    "color",
-    "pinned",
-    "readingMinutes",
-  ),
-);
-export type PostCardRef = FragmentRef<typeof PostCardFragment>;
+export interface PostCardRow {
+  id: string;
+  title: string;
+  date: string;
+  publishedAt: number;
+  description: string | null;
+  thesis: string | null;
+  tags: string;
+  concern: string;
+  author: string;
+  form: string | null;
+  kind: string | null;
+  cardImage: string | null;
+  color: string | null;
+  pinned: number;
+  readingMinutes: number | null;
+}
+
+export type PostCardRef = PostCardRow;
 
 export const POSTS_PAGE_SIZE = 50;
 export const POSTS_MAX_LIMIT = 1_000;
 export const FEATURED_POSTS_COUNT = 3;
 
+const CARD_COLUMNS =
+  "id, title, date, publishedAt, description, thesis, tags, concern, author, form, kind, cardImage, color, pinned, readingMinutes";
+
 const postsArgs = z.object({
   limit: z.number().int().min(POSTS_PAGE_SIZE).max(POSTS_MAX_LIMIT),
 });
 
-/** Newest-first posts (`publishedAt` desc, id as the total-order tiebreak) in a bounded, ratcheting
- *  window. The extra lookahead row lets the index tell whether another page exists without a second
- *  count subscription; it is not rendered until the caller raises `limit`. */
-export const postsQuery = defineQuery("posts", (raw) => postsArgs.parse(raw), ({ limit }) =>
-  q.post
-    .orderBy("pinned", "desc")
-    .orderBy("publishedAt", "desc")
-    .orderBy("id", "asc")
-    .limit(limit + 1)
-    .include(PostCardFragment),
-);
+/** Newest-first posts (`pinned` desc, `publishedAt` desc, `id` asc) in a bounded window with one lookahead row. */
+export const postsQuery = defineSqlQuery({
+  name: "posts",
+  tables: ["post"],
+  empty: [] as PostCardRow[],
+  parseArgs: (raw) => postsArgs.parse(raw),
+  run: (runner, { limit }) =>
+    runner.query<PostCardRow>(
+      `SELECT ${CARD_COLUMNS}
+       FROM main.post
+       ORDER BY pinned DESC, publishedAt DESC, id ASC
+       LIMIT ?`,
+      [limit + 1],
+    ),
+});
 
 const featuredPostsArgs = z.object({});
 
-/** The three newest non-pinned posts get the original site's full-width image treatment. Keeping
- *  this as its own named, bounded query means a new post enters the featured window immediately. */
-export const featuredPostsQuery = defineQuery(
-  "featuredPosts",
-  (raw) => featuredPostsArgs.parse(raw),
-  () =>
-    q.post
-      .where.pinned(0)
-      .orderBy("publishedAt", "desc")
-      .orderBy("id", "asc")
-      .limit(FEATURED_POSTS_COUNT)
-      .include(PostCardFragment),
-);
+/** The three newest non-pinned posts for the full-width featured strip. */
+export const featuredPostsQuery = defineSqlQuery({
+  name: "featuredPosts",
+  tables: ["post"],
+  empty: [] as PostCardRow[],
+  parseArgs: (raw) => featuredPostsArgs.parse(raw),
+  run: (runner) =>
+    runner.query<PostCardRow>(
+      `SELECT ${CARD_COLUMNS}
+       FROM main.post
+       WHERE pinned = 0
+       ORDER BY publishedAt DESC, id ASC
+       LIMIT ?`,
+      [FEATURED_POSTS_COUNT],
+    ),
+});

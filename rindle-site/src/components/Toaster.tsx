@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 
-import { onRejection } from "../rindle-client.ts";
+import { onRejection } from "../db/client.ts";
 
 interface Toast {
   id: number;
