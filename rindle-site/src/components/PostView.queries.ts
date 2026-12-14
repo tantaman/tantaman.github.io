@@ -29,14 +29,19 @@ export const postQuery = defineSqlQuery({
   tables: ["post", "postBody"],
   empty: null as PostDetailRow | null,
   parseArgs: (raw) => slugArgs.parse(raw),
-  run: (runner, slug) =>
-    runner.queryOne<PostDetailRow>(
-      `SELECT p.id, p.title, p.date, p.publishedAt, p.description, p.tags, p.concern,
-              p.author, p.form, p.kind, COALESCE(b.html, '') AS html
-       FROM main.post p
-       LEFT JOIN main.postBody b ON b.id = p.id
-       WHERE p.id = ?
+  run: async (runner, slug) => {
+    const meta = await runner.queryOne<Omit<PostDetailRow, "html">>(
+      `SELECT id, title, date, publishedAt, description, tags, concern, author, form, kind
+       FROM main.post
+       WHERE id = ?
        LIMIT 1`,
       [slug],
-    ),
+    );
+    if (!meta) return null;
+    const body = await runner.queryOne<{ html: string }>(
+      `SELECT html FROM main.postBody WHERE id = ? LIMIT 1`,
+      [slug],
+    );
+    return { ...meta, html: body?.html ?? "" };
+  },
 });

@@ -91,45 +91,46 @@ function dispositionFileName(fileName: string): string {
 async function loadMetadata(storageKey: string): Promise<AttachmentMetadata | null> {
   return withServerRead(
     async (db) => {
-      const pubThought = await db.queryOne<{ mediaType: string; fileName: string }>(
-        `SELECT a.mediaType, a.fileName
-         FROM main.thoughtAttachment a
-         JOIN main.thought t ON t.id = a.thoughtId
-         WHERE a.storageKey = ?
-         LIMIT 1`,
-        [storageKey],
-      );
-      if (pubThought) return { ...pubThought, private: false };
+      for (const [schema, isPriv] of [
+        ["main", false],
+        ["priv", true],
+      ] as const) {
+        const att = await db.queryOne<{ thoughtId: string; mediaType: string; fileName: string }>(
+          `SELECT thoughtId, mediaType, fileName
+           FROM ${schema}.thoughtAttachment
+           WHERE storageKey = ?
+           LIMIT 1`,
+          [storageKey],
+        );
+        if (att) {
+          const parent = await db.queryOne<{ id: string }>(
+            `SELECT id FROM ${schema}.thought WHERE id = ? LIMIT 1`,
+            [att.thoughtId],
+          );
+          if (parent) {
+            return { mediaType: att.mediaType, fileName: att.fileName, private: isPriv };
+          }
+        }
+      }
 
-      const privThought = await db.queryOne<{ mediaType: string; fileName: string }>(
-        `SELECT a.mediaType, a.fileName
-         FROM priv.thoughtAttachment a
-         JOIN priv.thought t ON t.id = a.thoughtId
-         WHERE a.storageKey = ?
-         LIMIT 1`,
-        [storageKey],
-      );
-      if (privThought) return { ...privThought, private: true };
-
-      const pubPaste = await db.queryOne<{ mediaType: string; fileName: string }>(
-        `SELECT a.mediaType, a.fileName
-         FROM main.pasteAttachment a
-         JOIN main.paste p ON p.id = a.pasteId
-         WHERE a.storageKey = ?
-         LIMIT 1`,
-        [storageKey],
-      );
-      if (pubPaste) return { ...pubPaste, private: false };
-
-      const privPaste = await db.queryOne<{ mediaType: string; fileName: string }>(
-        `SELECT a.mediaType, a.fileName
-         FROM priv.pasteAttachment a
-         JOIN priv.paste p ON p.id = a.pasteId
-         WHERE a.storageKey = ?
-         LIMIT 1`,
-        [storageKey],
-      );
-      if (privPaste) return { ...privPaste, private: false };
+      for (const schema of ["main", "priv"] as const) {
+        const atts = await db.query<{ pasteId: string; mediaType: string; fileName: string }>(
+          `SELECT pasteId, mediaType, fileName
+           FROM ${schema}.pasteAttachment
+           WHERE storageKey = ?
+           LIMIT 50`,
+          [storageKey],
+        );
+        for (const att of atts) {
+          const parent = await db.queryOne<{ id: string }>(
+            `SELECT id FROM ${schema}.paste WHERE id = ? LIMIT 1`,
+            [att.pasteId],
+          );
+          if (parent) {
+            return { mediaType: att.mediaType, fileName: att.fileName, private: false };
+          }
+        }
+      }
 
       return null;
     },

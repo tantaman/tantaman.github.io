@@ -42,18 +42,23 @@ export const postEditorQuery = defineSqlQuery({
   tables: ["post", "postBody"],
   empty: null as PostEditorRow | null,
   parseArgs: (raw) => editorSlugArgs.parse(raw),
-  run: (runner, slug) => {
-    if (!runner.admin || !slug) return Promise.resolve(null);
-    return runner.queryOne<PostEditorRow>(
-      `SELECT p.id, p.title, p.date, p.description, p.thesis, p.tags, p.concern,
-              p.form, p.kind, p.image, COALESCE(b.body, '') AS body, p.cardImage, p.pinned,
-              p.color, p.contentRevision, p.colorRevision, p.colorProjectionVersion, p.colorStatus
-       FROM main.post p
-       LEFT JOIN main.postBody b ON b.id = p.id
-       WHERE p.id = ?
+  run: async (runner, slug) => {
+    if (!runner.admin || !slug) return null;
+    const meta = await runner.queryOne<Omit<PostEditorRow, "body">>(
+      `SELECT id, title, date, description, thesis, tags, concern,
+              form, kind, image, cardImage, pinned,
+              color, contentRevision, colorRevision, colorProjectionVersion, colorStatus
+       FROM main.post
+       WHERE id = ?
        LIMIT 1`,
       [slug],
     );
+    if (!meta) return null;
+    const body = await runner.queryOne<{ body: string }>(
+      `SELECT body FROM main.postBody WHERE id = ? LIMIT 1`,
+      [slug],
+    );
+    return { ...meta, body: body?.body ?? "" };
   },
 });
 

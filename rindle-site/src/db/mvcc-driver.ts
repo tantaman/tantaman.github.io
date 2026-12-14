@@ -215,8 +215,28 @@ export class MvccDatabase {
   private stagedHeads: Array<{ uri: string; relKey: string; expEtag: string; data: Uint8Array }> = [];
   private stagedDeletes: Array<{ uri: string; segId: bigint }> = [];
 
+  // Per-handle async mutex so concurrent `Promise.all([db.query(...), db.query(...)])` calls
+  // (e.g. SSR hydration or Node scripts) never interleave `wasm_obj_clear_misses()` / `resolveMisses()`.
+  private opChain: Promise<void> = Promise.resolve();
+
   // Diagnostic stats
   public stats = { headGets: 0, chunkGets: 0, chunkHits: 0, segPuts: 0, headCas: 0 };
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prev = this.opChain;
+    this.opChain = prev.then(() => next);
+    return prev.then(async () => {
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    });
+  }
 
   constructor(opts: MvccDatabaseOptions) {
     this.adapter = opts.adapter;
@@ -574,56 +594,64 @@ export class MvccDatabase {
   }
 
   async open(uri: string): Promise<void> {
-    const cleanUri = uri.startsWith("s3://") || uri.startsWith("mem://") ? baseObjUri(uri) : uri;
-    for (let round = 0; round < 48; round++) {
-      this.exp.wasm_obj_clear_misses();
-      this.discardStaged();
-      const { ptr: uPtr } = this.allocCString(cleanUri);
-      const ppDb = this.exp.wasm_alloc(4);
-      const rc = this.exp.sqlite3_open_v2(uPtr, ppDb, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, 0);
-      const dbPtr = new DataView(this.exp.memory.buffer).getUint32(ppDb, true);
-      this.exp.wasm_free(uPtr);
-      this.exp.wasm_free(ppDb);
-      if (rc === SQLITE_OK && this.exp.wasm_obj_miss_count() === 0) {
-        this.db = dbPtr;
-        if (cleanUri.startsWith("s3://") || cleanUri.startsWith("mem://")) {
-          this.schemaUris.set("main", cleanUri);
+    return this.enqueue(async () => {
+      const cleanUri = uri.startsWith("s3://") || uri.startsWith("mem://") ? baseObjUri(uri) : uri;
+      for (let round = 0; round < 48; round++) {
+        this.exp.wasm_obj_clear_misses();
+        this.discardStaged();
+        const { ptr: uPtr } = this.allocCString(cleanUri);
+        const ppDb = this.exp.wasm_alloc(4);
+        const rc = this.exp.sqlite3_open_v2(uPtr, ppDb, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, 0);
+        const dbPtr = new DataView(this.exp.memory.buffer).getUint32(ppDb, true);
+        this.exp.wasm_free(uPtr);
+        this.exp.wasm_free(ppDb);
+        if (rc === SQLITE_OK && this.exp.wasm_obj_miss_count() === 0) {
+          this.db = dbPtr;
+          if (cleanUri.startsWith("s3://") || cleanUri.startsWith("mem://")) {
+            this.schemaUris.set("main", cleanUri);
+          }
+          await this.flushStaged();
+          return;
         }
-        await this.flushStaged();
-        return;
+        if (dbPtr) this.exp.sqlite3_close_v2(dbPtr);
+        this.discardStaged();
+        const { count } = await this.resolveMisses();
+        if (count === 0) {
+          throw new Error(`sqlite3_open_v2(${cleanUri}) failed with rc=${rc}`);
+        }
       }
-      if (dbPtr) this.exp.sqlite3_close_v2(dbPtr);
-      this.discardStaged();
-      const { count } = await this.resolveMisses();
-      if (count === 0) {
-        throw new Error(`sqlite3_open_v2(${cleanUri}) failed with rc=${rc}`);
-      }
-    }
-    throw new Error(`sqlite3_open_v2(${cleanUri}) exceeded miss rounds`);
+      throw new Error(`sqlite3_open_v2(${cleanUri}) exceeded miss rounds`);
+    });
   }
 
   async attach(uri: string, alias: string): Promise<void> {
-    const isObj = uri.startsWith("s3://") || uri.startsWith("mem://");
-    const cleanUri = isObj ? baseObjUri(uri) : uri;
-    const escaped = cleanUri.replace(/'/g, "''");
-    await this.exec(`ATTACH DATABASE '${escaped}' AS "${alias.replace(/"/g, '""')}"`);
-    if (isObj) {
-      this.schemaUris.set(alias, cleanUri);
-      const cached = this.headCache.get(`${cleanUri}#meta/head`);
-      if (cached && cached.status === 200 && cached.etag && !cached.etag.startsWith('"__staged-')) {
-        this.setHeadEtag(alias, cached.etag);
+    return this.enqueue(async () => {
+      const isObj = uri.startsWith("s3://") || uri.startsWith("mem://");
+      const cleanUri = isObj ? baseObjUri(uri) : uri;
+      const escaped = cleanUri.replace(/'/g, "''");
+      await this.runStatement(`ATTACH DATABASE '${escaped}' AS "${alias.replace(/"/g, '""')}"`, []);
+      if (isObj) {
+        this.schemaUris.set(alias, cleanUri);
+        const cached = this.headCache.get(`${cleanUri}#meta/head`);
+        if (cached && cached.status === 200 && cached.etag && !cached.etag.startsWith('"__staged-')) {
+          this.setHeadEtag(alias, cached.etag);
+        }
       }
-    }
+    });
   }
 
   async detach(alias: string): Promise<void> {
-    await this.exec(`DETACH DATABASE "${alias.replace(/"/g, '""')}"`);
-    this.schemaUris.delete(alias);
+    return this.enqueue(async () => {
+      await this.runStatement(`DETACH DATABASE "${alias.replace(/"/g, '""')}"`, []);
+      this.schemaUris.delete(alias);
+    });
   }
 
   async query<T extends object = SqlRow>(sql: string, params: readonly SqlValue[] = []): Promise<T[]> {
-    const { rows } = await this.runStatement<T>(sql, params);
-    return rows;
+    return this.enqueue(async () => {
+      const { rows } = await this.runStatement<T>(sql, params);
+      return rows;
+    });
   }
 
   async queryOne<T extends object = SqlRow>(sql: string, params: readonly SqlValue[] = []): Promise<T | null> {
@@ -632,19 +660,23 @@ export class MvccDatabase {
   }
 
   async exec(sql: string, params: readonly SqlValue[] = []): Promise<{ changes: number; publishedHeads: PublishedHead[] }> {
-    const { changes, publishedHeads } = await this.runStatement(sql, params);
-    return { changes, publishedHeads };
+    return this.enqueue(async () => {
+      const { changes, publishedHeads } = await this.runStatement(sql, params);
+      return { changes, publishedHeads };
+    });
   }
 
   /** Execute multiple semicolon-separated DDL/DML statements sequentially (used for schema init). */
   async execScript(sqlScript: string): Promise<PublishedHead[]> {
-    const stmts = splitSqlStatements(sqlScript);
-    const heads = new Map<string, PublishedHead>();
-    for (const stmt of stmts) {
-      const { publishedHeads } = await this.exec(stmt);
-      for (const h of publishedHeads) heads.set(h.schema, h);
-    }
-    return [...heads.values()];
+    return this.enqueue(async () => {
+      const stmts = splitSqlStatements(sqlScript);
+      const heads = new Map<string, PublishedHead>();
+      for (const stmt of stmts) {
+        const { publishedHeads } = await this.runStatement(stmt, []);
+        for (const h of publishedHeads) heads.set(h.schema, h);
+      }
+      return [...heads.values()];
+    });
   }
 
   /**
@@ -662,68 +694,70 @@ export class MvccDatabase {
       exec(sql: string, params?: readonly SqlValue[]): Promise<number>;
     }) => Promise<T> | T,
   ): Promise<{ result: T; publishedHeads: PublishedHead[] }> {
-    const txApi = {
-      query: async <R extends object = SqlRow>(sql: string, params: readonly SqlValue[] = []): Promise<R[]> => {
-        const res = this.runOnce<R>(sql, params);
-        if (this.exp.wasm_obj_miss_count() > 0) throw new InternalMissError();
-        if (res.rc !== SQLITE_OK) throw new Error(`SQL error (${res.rc}): ${res.err}`);
-        return res.rows;
-      },
-      queryOne: async <R extends object = SqlRow>(sql: string, params: readonly SqlValue[] = []): Promise<R | null> => {
-        const rows = await txApi.query<R>(sql, params);
-        return rows[0] ?? null;
-      },
-      exec: async (sql: string, params: readonly SqlValue[] = []): Promise<number> => {
-        const res = this.runOnce(sql, params);
-        if (this.exp.wasm_obj_miss_count() > 0) throw new InternalMissError();
-        if (res.rc !== SQLITE_OK) throw new Error(`SQL error (${res.rc}): ${res.err}`);
-        return res.changes;
-      },
-    };
+    return this.enqueue(async () => {
+      const txApi = {
+        query: async <R extends object = SqlRow>(sql: string, params: readonly SqlValue[] = []): Promise<R[]> => {
+          const res = this.runOnce<R>(sql, params);
+          if (this.exp.wasm_obj_miss_count() > 0) throw new InternalMissError();
+          if (res.rc !== SQLITE_OK) throw new Error(`SQL error (${res.rc}): ${res.err}`);
+          return res.rows;
+        },
+        queryOne: async <R extends object = SqlRow>(sql: string, params: readonly SqlValue[] = []): Promise<R | null> => {
+          const rows = await txApi.query<R>(sql, params);
+          return rows[0] ?? null;
+        },
+        exec: async (sql: string, params: readonly SqlValue[] = []): Promise<number> => {
+          const res = this.runOnce(sql, params);
+          if (this.exp.wasm_obj_miss_count() > 0) throw new InternalMissError();
+          if (res.rc !== SQLITE_OK) throw new Error(`SQL error (${res.rc}): ${res.err}`);
+          return res.changes;
+        },
+      };
 
-    for (let round = 0; round < 64; round++) {
-      this.exp.wasm_obj_clear_misses();
-      this.discardStaged();
-
-      const beginRes = this.runOnce("BEGIN", []);
-      if (this.exp.wasm_obj_miss_count() > 0) {
-        await this.resolveMisses();
-        continue;
-      }
-      if (beginRes.rc !== SQLITE_OK) {
-        throw new Error(`BEGIN failed (${beginRes.rc}): ${beginRes.err}`);
-      }
-
-      let result: T;
-      try {
-        result = await fn(txApi);
-        const commitRes = this.runOnce("COMMIT", []);
-        if (this.exp.wasm_obj_miss_count() > 0) {
-          throw new InternalMissError();
-        }
-        if (commitRes.rc !== SQLITE_OK) {
-          throw new Error(`COMMIT failed (${commitRes.rc}): ${commitRes.err}`);
-        }
-      } catch (err) {
-        if (this.exp.sqlite3_get_autocommit(this.db) === 0) {
-          this.runOnce("ROLLBACK", []);
-        }
+      for (let round = 0; round < 64; round++) {
+        this.exp.wasm_obj_clear_misses();
         this.discardStaged();
-        if (err instanceof InternalMissError || this.exp.wasm_obj_miss_count() > 0) {
-          const { count, missingSegments } = await this.resolveMisses();
-          if (missingSegments.length > 0) {
-            throw new SegmentNotFoundError(missingSegments[0].uri, missingSegments[0].segId);
-          }
-          if (count === 0) throw err;
+
+        const beginRes = this.runOnce("BEGIN", []);
+        if (this.exp.wasm_obj_miss_count() > 0) {
+          await this.resolveMisses();
           continue;
         }
-        throw err;
-      }
+        if (beginRes.rc !== SQLITE_OK) {
+          throw new Error(`BEGIN failed (${beginRes.rc}): ${beginRes.err}`);
+        }
 
-      const publishedHeads = await this.flushStaged();
-      return { result, publishedHeads };
-    }
-    throw new Error("Transaction exceeded maximum cold-page fault rounds");
+        let result: T;
+        try {
+          result = await fn(txApi);
+          const commitRes = this.runOnce("COMMIT", []);
+          if (this.exp.wasm_obj_miss_count() > 0) {
+            throw new InternalMissError();
+          }
+          if (commitRes.rc !== SQLITE_OK) {
+            throw new Error(`COMMIT failed (${commitRes.rc}): ${commitRes.err}`);
+          }
+        } catch (err) {
+          if (this.exp.sqlite3_get_autocommit(this.db) === 0) {
+            this.runOnce("ROLLBACK", []);
+          }
+          this.discardStaged();
+          if (err instanceof InternalMissError || this.exp.wasm_obj_miss_count() > 0) {
+            const { count, missingSegments } = await this.resolveMisses();
+            if (missingSegments.length > 0) {
+              throw new SegmentNotFoundError(missingSegments[0].uri, missingSegments[0].segId);
+            }
+            if (count === 0) throw err;
+            continue;
+          }
+          throw err;
+        }
+
+        const publishedHeads = await this.flushStaged();
+        return { result, publishedHeads };
+      }
+      throw new Error("Transaction exceeded maximum cold-page fault rounds");
+    });
   }
 
   private async runStatement<T extends object = SqlRow>(
@@ -743,7 +777,7 @@ export class MvccDatabase {
           for (const [schema, uri] of this.schemaUris.entries()) {
             if (missingSegments.some((m) => m.uri === uri)) {
               this.invalidateHeadCache(schema);
-              await this.syncRemote(schema);
+              await this.syncRemoteUnlocked(schema);
             }
           }
         }
@@ -908,6 +942,10 @@ export class MvccDatabase {
 
   /** Conditional `GET meta/head` (`If-None-Match` -> 304). Returns true if the remote head advanced. */
   async syncRemote(schema: string): Promise<boolean> {
+    return this.enqueue(() => this.syncRemoteUnlocked(schema));
+  }
+
+  private async syncRemoteUnlocked(schema: string): Promise<boolean> {
     if (!this.schemaUris.has(schema)) return false;
     this.invalidateHeadCache(schema);
     for (let round = 0; round < 32; round++) {
@@ -932,60 +970,64 @@ export class MvccDatabase {
 
   /** Directly apply a pushed 4 KiB `meta/head` + ETag with zero `GET meta/head` calls. */
   async applyRemoteHead(schema: string, headBytes: Uint8Array, etag: string): Promise<boolean> {
-    if (!this.schemaUris.has(schema)) return false;
-    for (let round = 0; round < 32; round++) {
-      this.exp.wasm_obj_clear_misses();
-      const { ptr: sPtr } = this.allocCString(schema);
-      const pHead = this.exp.wasm_alloc(headBytes.length);
-      new Uint8Array(this.exp.memory.buffer, pHead, headBytes.length).set(headBytes);
-      const { ptr: ePtr, len: eLen } = this.allocCString(etag);
-      const pUpd = this.exp.wasm_alloc(4);
-      const rc = this.exp.sqlite3_mvcc_apply_remote_head(
-        this.db,
-        sPtr,
-        pHead,
-        headBytes.length,
-        ePtr,
-        eLen,
-        pUpd,
-      );
-      const updated = new DataView(this.exp.memory.buffer).getInt32(pUpd, true);
-      this.exp.wasm_free(sPtr);
-      this.exp.wasm_free(pHead);
-      this.exp.wasm_free(ePtr);
-      this.exp.wasm_free(pUpd);
-      if (this.exp.wasm_obj_miss_count() > 0) {
-        await this.resolveMisses();
-        continue;
+    return this.enqueue(async () => {
+      if (!this.schemaUris.has(schema)) return false;
+      for (let round = 0; round < 32; round++) {
+        this.exp.wasm_obj_clear_misses();
+        const { ptr: sPtr } = this.allocCString(schema);
+        const pHead = this.exp.wasm_alloc(headBytes.length);
+        new Uint8Array(this.exp.memory.buffer, pHead, headBytes.length).set(headBytes);
+        const { ptr: ePtr, len: eLen } = this.allocCString(etag);
+        const pUpd = this.exp.wasm_alloc(4);
+        const rc = this.exp.sqlite3_mvcc_apply_remote_head(
+          this.db,
+          sPtr,
+          pHead,
+          headBytes.length,
+          ePtr,
+          eLen,
+          pUpd,
+        );
+        const updated = new DataView(this.exp.memory.buffer).getInt32(pUpd, true);
+        this.exp.wasm_free(sPtr);
+        this.exp.wasm_free(pHead);
+        this.exp.wasm_free(ePtr);
+        this.exp.wasm_free(pUpd);
+        if (this.exp.wasm_obj_miss_count() > 0) {
+          await this.resolveMisses();
+          continue;
+        }
+        if (rc !== SQLITE_OK) {
+          throw new Error(`sqlite3_mvcc_apply_remote_head(${schema}) failed rc=${rc}`);
+        }
+        const uri = this.schemaUris.get(schema);
+        if (uri) this.headCache.set(`${uri}#meta/head`, { status: 200, data: headBytes.slice(), etag });
+        return updated === 1;
       }
-      if (rc !== SQLITE_OK) {
-        throw new Error(`sqlite3_mvcc_apply_remote_head(${schema}) failed rc=${rc}`);
-      }
-      const uri = this.schemaUris.get(schema);
-      if (uri) this.headCache.set(`${uri}#meta/head`, { status: 200, data: headBytes.slice(), etag });
-      return updated === 1;
-    }
-    throw new Error(`applyRemoteHead(${schema}) exceeded miss rounds`);
+      throw new Error(`applyRemoteHead(${schema}) exceeded miss rounds`);
+    });
   }
 
   async gcObjects(schema: string, compact = true, minKeepTxid = 0n): Promise<number> {
-    if (!this.schemaUris.has(schema)) return 0;
-    for (let round = 0; round < 32; round++) {
-      this.exp.wasm_obj_clear_misses();
-      this.discardStaged();
-      const { ptr: sPtr } = this.allocCString(schema);
-      const deleted = this.exp.sqlite3_mvcc_gc_objects(this.db, sPtr, compact ? 1 : 0, minKeepTxid);
-      this.exp.wasm_free(sPtr);
-      if (this.exp.wasm_obj_miss_count() > 0) {
+    return this.enqueue(async () => {
+      if (!this.schemaUris.has(schema)) return 0;
+      for (let round = 0; round < 32; round++) {
+        this.exp.wasm_obj_clear_misses();
         this.discardStaged();
-        await this.resolveMisses();
-        continue;
+        const { ptr: sPtr } = this.allocCString(schema);
+        const deleted = this.exp.sqlite3_mvcc_gc_objects(this.db, sPtr, compact ? 1 : 0, minKeepTxid);
+        this.exp.wasm_free(sPtr);
+        if (this.exp.wasm_obj_miss_count() > 0) {
+          this.discardStaged();
+          await this.resolveMisses();
+          continue;
+        }
+        if (deleted < 0n) throw new Error(`sqlite3_mvcc_gc_objects(${schema}) failed rc=${deleted}`);
+        await this.flushStaged();
+        return Number(deleted);
       }
-      if (deleted < 0n) throw new Error(`sqlite3_mvcc_gc_objects(${schema}) failed rc=${deleted}`);
-      await this.flushStaged();
-      return Number(deleted);
-    }
-    throw new Error(`gcObjects(${schema}) exceeded miss rounds`);
+      throw new Error(`gcObjects(${schema}) exceeded miss rounds`);
+    });
   }
 
   releaseMemory(): void {
