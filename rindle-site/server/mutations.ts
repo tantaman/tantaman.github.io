@@ -169,7 +169,6 @@ function mergeHeads(all: PublishedHead[], next: PublishedHead[]): void {
 
 async function retirePasteFileIfUnused(
   tx: TxHandle,
-  db: MvccDatabase,
   targetSchema: Schema,
   storageKey: string,
 ): Promise<void> {
@@ -179,7 +178,7 @@ async function retirePasteFileIfUnused(
     [storageKey],
   );
   if (inTarget) return;
-  const inOther = await db.queryOne<{ id: string }>(
+  const inOther = await tx.queryOne<{ id: string }>(
     `SELECT id FROM ${otherSchema}.pasteAttachment WHERE storageKey = ? LIMIT 1`,
     [storageKey],
   );
@@ -189,7 +188,7 @@ async function retirePasteFileIfUnused(
     [storageKey],
   );
   if (inThoughtTarget) return;
-  const inThoughtOther = await db.queryOne<{ id: string }>(
+  const inThoughtOther = await tx.queryOne<{ id: string }>(
     `SELECT id FROM ${otherSchema}.thoughtAttachment WHERE storageKey = ? LIMIT 1`,
     [storageKey],
   );
@@ -199,7 +198,6 @@ async function retirePasteFileIfUnused(
 
 async function attachPasteFilesInTx(
   tx: TxHandle,
-  db: MvccDatabase,
   schema: Schema,
   pasteId: string,
   inputs: ReadonlyArray<MutationArgsMap["addPasteAttachments"]["attachments"][number]>,
@@ -229,7 +227,7 @@ async function attachPasteFilesInTx(
         `SELECT id, mediaType, size, state FROM ${schema}.pasteFile WHERE id = ?`,
         [input.storageKey],
       )) ??
-      (await db.queryOne<{ id: string; mediaType: string; size: number; state: string }>(
+      (await tx.queryOne<{ id: string; mediaType: string; size: number; state: string }>(
         `SELECT id, mediaType, size, state FROM ${schema === "main" ? "priv" : "main"}.pasteFile WHERE id = ?`,
         [input.storageKey],
       ));
@@ -260,7 +258,7 @@ async function attachPasteFilesInTx(
   }
 
   for (const key of retired) {
-    await retirePasteFileIfUnused(tx, db, schema, key);
+    await retirePasteFileIfUnused(tx, schema, key);
   }
 }
 
@@ -540,7 +538,7 @@ export async function runAuthoritativeMutation(
             );
           }
           if (a.attachments && a.attachments.length > 0) {
-            await attachPasteFilesInTx(tx, db, "priv", a.paste.id, a.attachments);
+            await attachPasteFilesInTx(tx, "priv", a.paste.id, a.attachments);
           }
           await replaceSearchTokens(tx, "priv", "paste", a.paste.id, a.paste.createdAt, [
             title, a.paste.body, a.paste.excerpt, a.paste.language,
@@ -559,7 +557,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("pasteAttachment");
         invalidated.add("pasteFile");
         const { publishedHeads: h } = await db.withWriteTransaction(async (tx) => {
-          await attachPasteFilesInTx(tx, db, loc.schema, a.pasteId, a.attachments);
+          await attachPasteFilesInTx(tx, loc.schema, a.pasteId, a.attachments);
         });
         mergeHeads(allHeads, h);
         postCommitTasks.push(() => cleanupPasteFiles(createServerSql(loc.schema)));
@@ -619,7 +617,7 @@ export async function runAuthoritativeMutation(
             );
           }
           if (a.attachments.length > 0) {
-            await attachPasteFilesInTx(tx, db, loc.schema, a.id, a.attachments);
+            await attachPasteFilesInTx(tx, loc.schema, a.id, a.attachments);
           }
           const files = await tx.query<{ fileName: string }>(
             `SELECT fileName FROM ${loc.schema}.pasteAttachment WHERE pasteId = ? ORDER BY position ASC, id ASC LIMIT 1`,
@@ -666,7 +664,7 @@ export async function runAuthoritativeMutation(
             await tx.exec(`DELETE FROM ${loc.schema}.pasteAttachment WHERE id = ?`, [r.id]);
           }
           for (const key of new Set(rows.map((r) => r.storageKey))) {
-            await retirePasteFileIfUnused(tx, db, loc.schema, key);
+            await retirePasteFileIfUnused(tx, loc.schema, key);
           }
         });
         mergeHeads(allHeads, h);
@@ -787,7 +785,7 @@ export async function runAuthoritativeMutation(
               );
               await tx.exec(`DELETE FROM ${schema}.pasteAttachment WHERE pasteId = ?`, [a.id]);
               for (const key of new Set(atts.map((r) => r.storageKey))) {
-                await retirePasteFileIfUnused(tx, db, schema, key);
+                await retirePasteFileIfUnused(tx, schema, key);
               }
               await tx.exec(`DELETE FROM ${schema}.pasteComment WHERE pasteId = ?`, [a.id]);
               await tx.exec(`DELETE FROM ${schema}.pasteBody WHERE id = ?`, [a.id]);

@@ -19,23 +19,23 @@ interface PasteReadRow {
 async function readPaste(id: string): Promise<PasteReadRow | null> {
   return withServerRead(
     async (db) => {
-      const pub = await db.queryOne<PasteReadRow>(
-        `SELECT p.id, b.body, p.language, p.contentRevision, p.shared
-         FROM main.paste p
-         JOIN main.pasteBody b ON b.id = p.id
-         WHERE p.id = ?
-         LIMIT 1`,
-        [id],
-      );
-      if (pub) return pub;
-      return db.queryOne<PasteReadRow>(
-        `SELECT p.id, b.body, p.language, p.contentRevision, p.shared
-         FROM priv.paste p
-         JOIN priv.pasteBody b ON b.id = p.id
-         WHERE p.id = ?
-         LIMIT 1`,
-        [id],
-      );
+      for (const schema of ["main", "priv"] as const) {
+        const meta = await db.queryOne<Omit<PasteReadRow, "body">>(
+          `SELECT id, language, contentRevision, shared
+           FROM ${schema}.paste
+           WHERE id = ?
+           LIMIT 1`,
+          [id],
+        );
+        if (!meta) continue;
+        const bodyRow = await db.queryOne<{ body: string }>(
+          `SELECT body FROM ${schema}.pasteBody WHERE id = ? LIMIT 1`,
+          [id],
+        );
+        if (!bodyRow) continue;
+        return { ...meta, body: bodyRow.body };
+      }
+      return null;
     },
     { includePrivate: true },
   );

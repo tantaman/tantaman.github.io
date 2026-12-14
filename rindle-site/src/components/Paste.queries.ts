@@ -189,7 +189,31 @@ async function fetchCapabilityJson<T>(url: string): Promise<T | null> {
   return (await res.json()) as T;
 }
 
-type RawPasteWithBody = Omit<PasteDetailRow, "attachments" | "parent" | "children">;
+type RawPasteMeta = Omit<PasteDetailRow, "body" | "attachments" | "parent" | "children">;
+type RawPasteDiffMeta = Omit<PasteDiffItem, "body">;
+
+async function loadPasteMetaAndBody<T extends { id: string }>(
+  runner: SqlRunner,
+  colsSql: string,
+  id: string,
+  canReadPriv: boolean,
+): Promise<{ schema: "main" | "priv"; row: T & { body: string } } | null> {
+  const found = await queryOneAcrossSchemas<T>(
+    runner,
+    (s) => `SELECT ${colsSql} FROM ${s}.paste WHERE id = ? LIMIT 1`,
+    [id],
+    canReadPriv,
+  );
+  if (!found) return null;
+  const bodyRow = await runner.queryOne<{ body: string }>(
+    `SELECT body FROM ${found.schema}.pasteBody WHERE id = ? LIMIT 1`,
+    [id],
+  );
+  return {
+    schema: found.schema,
+    row: { ...found.row, body: bodyRow?.body ?? "" },
+  };
+}
 
 /** One paste plus its body, attachments, parent summary, and direct forks. */
 export const pasteQuery = defineSqlQuery({
@@ -199,16 +223,10 @@ export const pasteQuery = defineSqlQuery({
   parseArgs: (raw) => pasteIdArgs.parse(raw),
   run: async (runner, id) => {
     const canReadPriv = runner.admin || runner.capabilityRead === true;
-    const found = await queryOneAcrossSchemas<RawPasteWithBody>(
+    const found = await loadPasteMetaAndBody<RawPasteMeta>(
       runner,
-      (s) =>
-        `SELECT p.id, COALESCE(b.body, '') AS body, p.language, p.title, p.excerpt, p.createdAt,
-                p.parentId, p.shared, p.sharedAt, p.contentRevision, p.updatedAt
-         FROM ${s}.paste p
-         LEFT JOIN ${s}.pasteBody b ON b.id = p.id
-         WHERE p.id = ?
-         LIMIT 1`,
-      [id],
+      "id, language, title, excerpt, createdAt, parentId, shared, sharedAt, contentRevision, updatedAt",
+      id,
       canReadPriv,
     );
 
@@ -269,18 +287,8 @@ export const pasteDiffQuery = defineSqlQuery({
   parseArgs: (raw) => pasteIdArgs.parse(raw),
   run: async (runner, id) => {
     const canReadPriv = runner.admin || runner.capabilityRead === true;
-    const found = await queryOneAcrossSchemas<PasteDiffItem>(
-      runner,
-      (s) =>
-        `SELECT p.id, COALESCE(b.body, '') AS body, p.language, p.title, p.excerpt,
-                p.createdAt, p.parentId, p.shared, p.sharedAt
-         FROM ${s}.paste p
-         LEFT JOIN ${s}.pasteBody b ON b.id = p.id
-         WHERE p.id = ?
-         LIMIT 1`,
-      [id],
-      canReadPriv,
-    );
+    const diffCols = "id, language, title, excerpt, createdAt, parentId, shared, sharedAt";
+    const found = await loadPasteMetaAndBody<RawPasteDiffMeta>(runner, diffCols, id, canReadPriv);
 
     if (!found) {
       if (runner.isBrowser && !canReadPriv) {
@@ -290,18 +298,7 @@ export const pasteDiffQuery = defineSqlQuery({
     }
 
     const parentFound = found.row.parentId
-      ? await queryOneAcrossSchemas<PasteDiffItem>(
-          runner,
-          (s) =>
-            `SELECT p.id, COALESCE(b.body, '') AS body, p.language, p.title, p.excerpt,
-                    p.createdAt, p.parentId, p.shared, p.sharedAt
-             FROM ${s}.paste p
-             LEFT JOIN ${s}.pasteBody b ON b.id = p.id
-             WHERE p.id = ?
-             LIMIT 1`,
-          [found.row.parentId],
-          canReadPriv,
-        )
+      ? await loadPasteMetaAndBody<RawPasteDiffMeta>(runner, diffCols, found.row.parentId, canReadPriv)
       : null;
 
     return {

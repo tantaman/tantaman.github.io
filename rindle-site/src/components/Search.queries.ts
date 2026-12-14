@@ -7,7 +7,6 @@ import { z } from "zod";
 import {
   cmpDescId,
   findSearchTokenCandidates,
-  inPlaceholders,
   likeEscapePattern,
   matchesAllNeedles,
   queryMapByIds,
@@ -71,6 +70,9 @@ async function loadSupersededPasteIds(runner: SqlRunner, includePriv: boolean): 
   return parents;
 }
 
+type SearchPostMeta = Omit<SearchPostRow, "body">;
+type SearchPasteMeta = Omit<SearchPasteRow, "body">;
+
 export const searchPostsQuery = defineSqlQuery({
   name: "searchPosts",
   tables: ["post", "postBody", "searchToken"],
@@ -85,40 +87,85 @@ export const searchPostsQuery = defineSqlQuery({
       const candidateIds = await findSearchTokenCandidates(runner, "post", prefixes, false, 600);
       if (candidateIds.length === 0) return [];
       const topIds = candidateIds.slice(0, Math.max(limit * 4, 120));
-      const ph = inPlaceholders(topIds.length);
-      const rows = await runner.query<SearchPostRow>(
-        `SELECT p.id, p.title, p.date, p.publishedAt, p.description, COALESCE(b.body, '') AS body,
-                p.tags, p.concern, p.color
-         FROM main.post p
-         LEFT JOIN main.postBody b ON b.id = p.id
-         WHERE p.id IN (${ph})
-         ORDER BY p.publishedAt DESC, p.id ASC`,
+      const metaById = await queryMapByIds<SearchPostMeta>(
+        runner,
+        "post",
+        "id, title, date, publishedAt, description, tags, concern, color",
         topIds,
+        false,
       );
-      return rows
-        .filter((r) => matchesAllNeedles(needles, r.title, r.description, r.body, r.tags, r.concern))
-        .slice(0, limit + 1);
+      const foundIds = [...metaById.keys()];
+      const bodyById = await queryMapByIds<{ id: string; body: string }>(
+        runner,
+        "postBody",
+        "id, body",
+        foundIds,
+        false,
+      );
+      const rows: SearchPostRow[] = [];
+      for (const meta of metaById.values()) {
+        const row: SearchPostRow = { ...meta, body: bodyById.get(meta.id)?.body ?? "" };
+        if (matchesAllNeedles(needles, row.title, row.description, row.body, row.tags, row.concern)) {
+          rows.push(row);
+        }
+      }
+      return rows.sort(cmpDescId((r) => r.publishedAt)).slice(0, limit + 1);
     }
 
-    // Fallback for single-character / punctuation-only queries
+    // Fallback for single-character / punctuation-only queries: match metadata first to avoid
+    // scanning `postBody` unless metadata alone yields fewer than `limit + 1` hits.
     const first = likeEscapePattern(needles[0]);
-    const rows = await runner.query<SearchPostRow>(
-      `SELECT p.id, p.title, p.date, p.publishedAt, p.description, COALESCE(b.body, '') AS body,
-              p.tags, p.concern, p.color
-       FROM main.post p
-       LEFT JOIN main.postBody b ON b.id = p.id
-       WHERE p.title LIKE ? ESCAPE '\\'
-          OR p.description LIKE ? ESCAPE '\\'
-          OR p.tags LIKE ? ESCAPE '\\'
-          OR p.concern LIKE ? ESCAPE '\\'
-          OR b.body LIKE ? ESCAPE '\\'
-       ORDER BY p.publishedAt DESC, p.id ASC
+    const metaRows = await runner.query<SearchPostMeta>(
+      `SELECT id, title, date, publishedAt, description, tags, concern, color
+       FROM main.post
+       WHERE title LIKE ? ESCAPE '\\'
+          OR description LIKE ? ESCAPE '\\'
+          OR tags LIKE ? ESCAPE '\\'
+          OR concern LIKE ? ESCAPE '\\'
+       ORDER BY publishedAt DESC, id ASC
        LIMIT ?`,
-      [first, first, first, first, first, limit * 3 + 20],
+      [first, first, first, first, limit * 3 + 20],
     );
-    return rows
-      .filter((r) => matchesAllNeedles(needles, r.title, r.description, r.body, r.tags, r.concern))
-      .slice(0, limit + 1);
+    const bodyById = await queryMapByIds<{ id: string; body: string }>(
+      runner,
+      "postBody",
+      "id, body",
+      metaRows.map((r) => r.id),
+      false,
+    );
+    const byId = new Map<string, SearchPostRow>();
+    for (const meta of metaRows) {
+      const row: SearchPostRow = { ...meta, body: bodyById.get(meta.id)?.body ?? "" };
+      if (matchesAllNeedles(needles, row.title, row.description, row.body, row.tags, row.concern)) {
+        byId.set(row.id, row);
+      }
+    }
+    if (byId.size < limit + 1) {
+      const bodyHits = await runner.query<{ id: string; body: string }>(
+        `SELECT id, body FROM main.postBody WHERE body LIKE ? ESCAPE '\\' LIMIT ?`,
+        [first, limit * 3 + 20],
+      );
+      const missingIds = bodyHits.map((b) => b.id).filter((id) => !byId.has(id));
+      if (missingIds.length > 0) {
+        const extraMeta = await queryMapByIds<SearchPostMeta>(
+          runner,
+          "post",
+          "id, title, date, publishedAt, description, tags, concern, color",
+          missingIds,
+          false,
+        );
+        for (const b of bodyHits) {
+          if (byId.has(b.id)) continue;
+          const meta = extraMeta.get(b.id);
+          if (!meta) continue;
+          const row: SearchPostRow = { ...meta, body: b.body };
+          if (matchesAllNeedles(needles, row.title, row.description, row.body, row.tags, row.concern)) {
+            byId.set(row.id, row);
+          }
+        }
+      }
+    }
+    return [...byId.values()].sort(cmpDescId((r) => r.publishedAt)).slice(0, limit + 1);
   },
 });
 
@@ -182,44 +229,86 @@ export const searchPastesQuery = defineSqlQuery({
       const leafIds = candidateIds.filter((id) => !superseded.has(id)).slice(0, Math.max(limit * 4, 120));
       if (leafIds.length === 0) return [];
 
-      const byId = new Map<string, SearchPasteRow>();
-      const ph = inPlaceholders(leafIds.length);
-      for (const s of schemasFor(runner)) {
-        const rows = await runner.query<SearchPasteRow>(
-          `SELECT p.id, p.title, COALESCE(b.body, '') AS body, p.excerpt, p.language, p.createdAt, p.sharedAt
-           FROM ${s}.paste p
-           LEFT JOIN ${s}.pasteBody b ON b.id = p.id
-           WHERE p.id IN (${ph})`,
-          leafIds,
-        );
-        for (const r of rows) byId.set(r.id, r);
-      }
+      const metaById = await queryMapByIds<SearchPasteMeta>(
+        runner,
+        "paste",
+        "id, title, excerpt, language, createdAt, sharedAt",
+        leafIds,
+      );
+      const bodyById = await queryMapByIds<{ id: string; body: string }>(
+        runner,
+        "pasteBody",
+        "id, body",
+        metaById.keys(),
+      );
 
-      return [...byId.values()]
-        .filter((r) => matchesAllNeedles(needles, r.title, r.body, r.excerpt, r.language))
-        .sort(sortFn)
-        .slice(0, limit + 1);
+      const rows: SearchPasteRow[] = [];
+      for (const meta of metaById.values()) {
+        const row: SearchPasteRow = { ...meta, body: bodyById.get(meta.id)?.body ?? "" };
+        if (matchesAllNeedles(needles, row.title, row.body, row.excerpt, row.language)) {
+          rows.push(row);
+        }
+      }
+      return rows.sort(sortFn).slice(0, limit + 1);
     }
 
     const first = likeEscapePattern(needles[0]);
-    const rows = await queryMergedWindow<SearchPasteRow>(
+    const metaRows = await queryMergedWindow<SearchPasteMeta>(
       runner,
       (s) =>
-        `SELECT p.id, p.title, COALESCE(b.body, '') AS body, p.excerpt, p.language, p.createdAt, p.sharedAt
-         FROM ${s}.paste p
-         LEFT JOIN ${s}.pasteBody b ON b.id = p.id
-         WHERE p.excerpt LIKE ? ESCAPE '\\'
-            OR p.language LIKE ? ESCAPE '\\'
-            OR p.title LIKE ? ESCAPE '\\'
-            OR b.body LIKE ? ESCAPE '\\'
-         ORDER BY ${runner.admin ? "p.createdAt" : "p.sharedAt"} DESC, p.id ASC
+        `SELECT id, title, excerpt, language, createdAt, sharedAt
+         FROM ${s}.paste
+         WHERE excerpt LIKE ? ESCAPE '\\'
+            OR language LIKE ? ESCAPE '\\'
+            OR title LIKE ? ESCAPE '\\'
+         ORDER BY ${runner.admin ? "createdAt" : "sharedAt"} DESC, id ASC
          LIMIT ?`,
-      [first, first, first, first, limit * 3 + 30],
-      sortFn,
+      [first, first, first, limit * 3 + 30],
+      cmpDescId<SearchPasteMeta>((r) => (runner.admin ? r.createdAt : (r.sharedAt ?? r.createdAt))),
     );
-
-    return rows
-      .filter((r) => !superseded.has(r.id) && matchesAllNeedles(needles, r.title, r.body, r.excerpt, r.language))
-      .slice(0, limit + 1);
+    const leafMeta = metaRows.filter((r) => !superseded.has(r.id));
+    const bodyById = await queryMapByIds<{ id: string; body: string }>(
+      runner,
+      "pasteBody",
+      "id, body",
+      leafMeta.map((r) => r.id),
+    );
+    const byId = new Map<string, SearchPasteRow>();
+    for (const meta of leafMeta) {
+      const row: SearchPasteRow = { ...meta, body: bodyById.get(meta.id)?.body ?? "" };
+      if (matchesAllNeedles(needles, row.title, row.body, row.excerpt, row.language)) {
+        byId.set(row.id, row);
+      }
+    }
+    if (byId.size < limit + 1) {
+      const bodyHits: Array<{ id: string; body: string }> = [];
+      for (const s of schemasFor(runner)) {
+        const hits = await runner.query<{ id: string; body: string }>(
+          `SELECT id, body FROM ${s}.pasteBody WHERE body LIKE ? ESCAPE '\\' LIMIT ?`,
+          [first, limit * 3 + 30],
+        );
+        for (const h of hits) {
+          if (!superseded.has(h.id) && !byId.has(h.id)) bodyHits.push(h);
+        }
+      }
+      if (bodyHits.length > 0) {
+        const extraMeta = await queryMapByIds<SearchPasteMeta>(
+          runner,
+          "paste",
+          "id, title, excerpt, language, createdAt, sharedAt",
+          bodyHits.map((b) => b.id),
+        );
+        for (const b of bodyHits) {
+          if (byId.has(b.id)) continue;
+          const meta = extraMeta.get(b.id);
+          if (!meta) continue;
+          const row: SearchPasteRow = { ...meta, body: b.body };
+          if (matchesAllNeedles(needles, row.title, row.body, row.excerpt, row.language)) {
+            byId.set(row.id, row);
+          }
+        }
+      }
+    }
+    return [...byId.values()].sort(sortFn).slice(0, limit + 1);
   },
 });
