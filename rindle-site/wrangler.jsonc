@@ -16,9 +16,6 @@
 	],
 	"vars": {
 		"AUTH_TRUSTED_ORIGINS": "https://tantaman.com,https://tantamanlands.tantaman.workers.dev",
-		// TEMPORARY: the site serves only the "returning shortly" page (server/maintenance.ts). Remove
-		// this var and the "assets" block below to bring it back.
-		"MAINTENANCE": "1"
 	},
 	// With maintenance on, the Worker must see every request — otherwise the static asset server
 	// answers /assets/* itself and hands out the client bundle (rindle_bg-*.wasm included) behind the
