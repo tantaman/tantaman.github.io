@@ -25,7 +25,7 @@ const WASM_MISS_KIND_HEAD = 0;
 const WASM_MISS_KIND_PAGE = 1;
 
 export const PAGE_SIZE = 4096;
-export const CHUNK_PAGES = 16; // 64 KiB aligned Range GETs
+export const CHUNK_PAGES = 32; // 128 KiB aligned Range GETs (halves cold FTS/IVF RTTs over R2)
 export const CHUNK_BYTES = CHUNK_PAGES * PAGE_SIZE;
 
 export type SqlValue = string | number | null | Uint8Array;
@@ -765,7 +765,7 @@ export class MvccDatabase {
     params: readonly SqlValue[],
   ): Promise<{ rows: T[]; changes: number; publishedHeads: PublishedHead[] }> {
     let segRetries = 0;
-    for (let round = 0; round < 64; round++) {
+    for (let round = 0; round < 256; round++) {
       this.exp.wasm_obj_clear_misses();
       const res = this.runOnce<T>(sql, params);
       if (this.exp.wasm_obj_miss_count() > 0) {
@@ -790,7 +790,7 @@ export class MvccDatabase {
       const publishedHeads = await this.flushStaged();
       return { rows: res.rows, changes: res.changes, publishedHeads };
     }
-    throw new Error(`Statement exceeded 64 miss rounds: ${sql.slice(0, 120)}`);
+    throw new Error(`Statement exceeded 256 miss rounds: ${sql.slice(0, 120)}`);
   }
 
   private runOnce<T extends object = SqlRow>(

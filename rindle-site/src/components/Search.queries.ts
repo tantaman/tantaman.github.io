@@ -93,21 +93,21 @@ interface RawSearchHit {
   itemId: string;
   title: string;
   meta: string;
-  body: string;
   rank: number;
   bm25: number | null;
   ftsRank: number | null;
   vecRank: number | null;
   vecDist: number | null;
-  snippet: string | null;
+  schema?: DbSchema;
 }
 
 interface ScoredCandidate {
+  id: string;
+  schema: DbSchema;
   itemKind: SearchItemKind;
   itemId: string;
   title: string;
   meta: string;
-  body: string;
   rank: number;
   bm25: number | null;
   vecDist: number | null;
@@ -171,8 +171,9 @@ async function querySchemaCandidates(
   rawSearch: string,
   ftsQuery: string,
   vecBlob: Uint8Array | null,
-  perSchemaLimit: number,
+  ftsK: number,
   vecK: number,
+  perSchemaLimit: number,
   kindFilter?: SearchItemKind,
 ): Promise<RawSearchHit[]> {
   const ftsIdx = `${schema}.search_doc_fts`;
@@ -180,21 +181,25 @@ async function querySchemaCandidates(
   const kindWhere = kindFilter ? ` AND itemKind = ?` : "";
 
   if (ftsQuery && vecBlob) {
-    // True native Hybrid Search (`USING HYBRID INDEX (search_doc_fts OR search_doc_vec)`)
+    // True native Hybrid Search (`USING HYBRID INDEX (search_doc_fts OR search_doc_vec)`).
+    // Omits `body` / `fts_snippet` during candidate ranking so we never fault overflow pages for
+    // discarded or vector-only candidates; winning snippets are hydrated separately after LIMIT.
+    const ftsPred = kindFilter
+      ? `fts_match('${ftsIdx}', ?1)`
+      : `fts_match('${ftsIdx}', ?1, ?4)`;
     const params = kindFilter
       ? [ftsQuery, vecBlob, vecK, kindFilter, perSchemaLimit]
-      : [ftsQuery, vecBlob, vecK, perSchemaLimit];
+      : [ftsQuery, vecBlob, vecK, ftsK, perSchemaLimit];
     const kindClause = kindFilter ? `itemKind = ?4 AND ` : "";
-    const limitParam = kindFilter ? `?5` : `?4`;
+    const limitParam = `?5`;
     return runner.query<RawSearchHit>(
-      `SELECT id, itemKind, itemId, title, meta, body, rank,
+      `SELECT id, itemKind, itemId, title, meta, rank,
               fts_bm25('${ftsIdx}', ?1) AS bm25,
               fts_rank('${ftsIdx}', ?1) AS ftsRank,
               vec_rank('${vecIdx}', ?2, ?3) AS vecRank,
-              vec_distance('${vecIdx}', ?2, ?3) AS vecDist,
-              fts_snippet(body, ?1, '', '', '…', 26) AS snippet
+              vec_distance('${vecIdx}', ?2, ?3) AS vecDist
        FROM ${schema}.searchDocument
-       WHERE ${kindClause}(fts_match('${ftsIdx}', ?1) OR vec_match('${vecIdx}', ?2, ?3))
+       WHERE ${kindClause}(${ftsPred} OR vec_match('${vecIdx}', ?2, ?3))
        ORDER BY hybrid_rrf(fts_rank('${ftsIdx}', ?1), vec_rank('${vecIdx}', ?2, ?3), ${RRF_K}) DESC,
                 rank DESC, id ASC
        LIMIT ${limitParam}`,
@@ -209,14 +214,13 @@ async function querySchemaCandidates(
       : `fts_match('${ftsIdx}', ?1, ?2)`;
     const params = kindFilter
       ? [ftsQuery, kindFilter, perSchemaLimit]
-      : [ftsQuery, perSchemaLimit, perSchemaLimit];
+      : [ftsQuery, ftsK, perSchemaLimit];
     return runner.query<RawSearchHit>(
-      `SELECT id, itemKind, itemId, title, meta, body, rank,
+      `SELECT id, itemKind, itemId, title, meta, rank,
               fts_bm25('${ftsIdx}', ?1) AS bm25,
               fts_rank('${ftsIdx}', ?1) AS ftsRank,
               NULL AS vecRank,
-              NULL AS vecDist,
-              fts_snippet(body, ?1, '', '', '…', 26) AS snippet
+              NULL AS vecDist
        FROM ${schema}.searchDocument
        WHERE ${ftsPred}
        ORDER BY bm25 DESC, rank DESC, id ASC
@@ -231,12 +235,11 @@ async function querySchemaCandidates(
       : [vecBlob, vecK, perSchemaLimit];
     const limitParam = kindFilter ? `?4` : `?3`;
     return runner.query<RawSearchHit>(
-      `SELECT id, itemKind, itemId, title, meta, body, rank,
+      `SELECT id, itemKind, itemId, title, meta, rank,
               NULL AS bm25,
               NULL AS ftsRank,
               vec_rank('${vecIdx}', ?1, ?2) AS vecRank,
-              vec_distance('${vecIdx}', ?1, ?2) AS vecDist,
-              NULL AS snippet
+              vec_distance('${vecIdx}', ?1, ?2) AS vecDist
        FROM ${schema}.searchDocument
        WHERE vec_match('${vecIdx}', ?1, ?2)${kindWhere}
        ORDER BY vecDist ASC, rank DESC, id ASC
@@ -253,18 +256,46 @@ async function querySchemaCandidates(
   const kindClause = kindFilter ? `itemKind = ?4 AND ` : "";
   const limitParam = kindFilter ? `?5` : `?4`;
   return runner.query<RawSearchHit>(
-    `SELECT id, itemKind, itemId, title, meta, body, rank,
+    `SELECT id, itemKind, itemId, title, meta, rank,
             1.0 AS bm25,
             1 AS ftsRank,
             NULL AS vecRank,
-            NULL AS vecDist,
-            NULL AS snippet
+            NULL AS vecDist
      FROM ${schema}.searchDocument
      WHERE ${kindClause}(title LIKE ?1 ESCAPE '\\' OR meta LIKE ?2 ESCAPE '\\' OR body LIKE ?3 ESCAPE '\\')
      ORDER BY rank DESC, id ASC
      LIMIT ${limitParam}`,
     params,
   );
+}
+
+async function hydrateLexicalSnippets(
+  runner: SqlRunner,
+  candidates: readonly ScoredCandidate[],
+  ftsQuery: string,
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!ftsQuery || candidates.length === 0) return out;
+  const bySchema = new Map<DbSchema, string[]>();
+  for (const c of candidates) {
+    if (c.matchMode === "semantic") continue;
+    const list = bySchema.get(c.schema) ?? [];
+    list.push(c.id);
+    bySchema.set(c.schema, list);
+  }
+  for (const [schema, ids] of bySchema.entries()) {
+    const ph = inPlaceholders(ids.length);
+    const rows = await runner.query<{ id: string; snippet: string | null }>(
+      `SELECT id, fts_snippet(body, ?, '', '', '…', 26) AS snippet
+       FROM ${schema}.searchDocument
+       WHERE id IN (${ph})`,
+      [ftsQuery, ...ids],
+    );
+    for (const r of rows) {
+      if (r.snippet) out.set(r.id, r.snippet);
+    }
+  }
+  return out;
 }
 
 /**
@@ -286,11 +317,12 @@ async function collectScoredCandidates(
   const ftsQuery = buildFtsQuery(trimmed);
   const vecBlob = vectorB64 ? base64ToVector(vectorB64) : null;
 
-  const perSchemaLimit = Math.min(Math.max(limit * 3, 48), 160);
-  const vecK = Math.min(Math.max(limit * 2, 32), 120);
+  const ftsK = Math.min(Math.max(limit + 8, 16), 64);
+  const vecK = Math.min(Math.max(limit + 4, 14), 48);
+  const perSchemaLimit = Math.min(Math.max(limit + 8, 20), 64);
   const schemas = schemasFor(runner, includePriv);
 
-  const byKey = new Map<string, RawSearchHit>();
+  const byKey = new Map<string, RawSearchHit & { schema: DbSchema }>();
   for (const s of schemas) {
     const rows = await querySchemaCandidates(
       runner,
@@ -298,12 +330,13 @@ async function collectScoredCandidates(
       trimmed,
       ftsQuery,
       vecBlob,
-      perSchemaLimit,
+      ftsK,
       vecK,
+      perSchemaLimit,
       kindFilter,
     );
     for (const r of rows) {
-      if (!byKey.has(r.id)) byKey.set(r.id, r);
+      if (!byKey.has(r.id)) byKey.set(r.id, { ...r, schema: s });
     }
   }
   if (byKey.size === 0) return [];
@@ -314,7 +347,7 @@ async function collectScoredCandidates(
     .map((r) => r.itemId);
   const superseded = await findSupersededPasteIds(runner, pasteIds, includePriv);
 
-  const filtered: RawSearchHit[] = [];
+  const filtered: Array<RawSearchHit & { schema: DbSchema }> = [];
   for (const r of byKey.values()) {
     if (r.itemKind === "paste" && superseded.has(r.itemId)) continue;
     const hasLexical = r.ftsRank !== null && r.ftsRank !== undefined;
@@ -365,21 +398,22 @@ async function collectScoredCandidates(
     }
 
     return {
+      id: r.id,
+      schema: r.schema,
       itemKind: r.itemKind,
       itemId: r.itemId,
       title: r.title,
       meta: r.meta,
-      body: r.body,
       rank: Number(r.rank ?? 0),
       bm25,
       vecDist,
-      snippet: r.snippet ?? "",
+      snippet: "",
       score,
       matchMode,
     };
   });
 
-  return scored
+  const winners = scored
     .sort(
       (a, b) =>
         b.score - a.score ||
@@ -388,6 +422,12 @@ async function collectScoredCandidates(
         a.itemId.localeCompare(b.itemId),
     )
     .slice(0, limit + 1);
+
+  const snippets = await hydrateLexicalSnippets(runner, winners, ftsQuery);
+  for (const w of winners) {
+    w.snippet = snippets.get(w.id) ?? "";
+  }
+  return winners;
 }
 
 /** Unified hybrid search across posts, thoughts, and pastes (single SQL pass per schema). */
@@ -435,8 +475,8 @@ export const hybridSearchQuery = defineSqlQuery({
           kind: "post",
           id: p.id,
           title: p.title,
-          subtitle: p.description ?? "",
-          body: c.body,
+          subtitle: p.description || c.meta,
+          body: c.snippet || p.description || c.meta,
           snippet: c.snippet,
           date: p.date,
           timestamp: Number(p.publishedAt),
@@ -474,7 +514,7 @@ export const hybridSearchQuery = defineSqlQuery({
           id: p.id,
           title: p.title ?? "",
           subtitle: p.excerpt,
-          body: c.body,
+          body: c.snippet || p.excerpt,
           snippet: c.snippet,
           date: null,
           timestamp: Number(p.sharedAt ?? p.createdAt),
@@ -516,7 +556,7 @@ export const searchPostsQuery = defineSqlQuery({
         date: m.date ?? "",
         publishedAt: Number(m.publishedAt),
         description: m.description,
-        body: c.body,
+        body: c.snippet || m.description || c.meta,
         tags: m.tags,
         concern: m.concern,
         color: m.color,
@@ -583,7 +623,7 @@ export const searchPastesQuery = defineSqlQuery({
       out.push({
         id: m.id,
         title: m.title,
-        body: c.body,
+        body: c.snippet || m.excerpt,
         excerpt: m.excerpt,
         language: m.language,
         createdAt: Number(m.createdAt),

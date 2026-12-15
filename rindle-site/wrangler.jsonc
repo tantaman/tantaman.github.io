@@ -67,7 +67,8 @@
 	],
 	// Workers AI binding for semantic search embeddings (@cf/baai/bge-base-en-v1.5, 768 dims).
 	"ai": {
-		"binding": "AI"
+		"binding": "AI",
+		"remote": true
 	},
 	// One sequencer per collaboratively edited document; its own SQLite holds the operations and
 	// the snapshot (packages/wasm-editor/docs/COLLAB.md).

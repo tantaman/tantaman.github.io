@@ -4,6 +4,7 @@
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import {
@@ -75,6 +76,46 @@ async function embedBatchViaCloudflare(
   return payload.result.data.map((vec) => encodeFloat32Vector(vec, EMBEDDING_DIMS));
 }
 
+interface WranglerAiBinding {
+  run(model: string, inputs: { text: string[] }): Promise<{ data?: number[][] }>;
+}
+
+async function withWranglerAiProxy<T>(fn: (ai: WranglerAiBinding) => Promise<T>): Promise<T> {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "wrangler-ai-embed-"));
+  const cfgPath = path.join(tmpDir, "wrangler.jsonc");
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      name: "tantamanlands",
+      compatibility_date: "2026-07-21",
+      ai: { binding: "AI", remote: true },
+    }),
+  );
+  const { getPlatformProxy } = await import("wrangler");
+  const proxy = await getPlatformProxy<{ AI: WranglerAiBinding }>({
+    configPath: cfgPath,
+    remoteBindings: true,
+    persist: false,
+  });
+  try {
+    return await fn(proxy.env.AI);
+  } finally {
+    await proxy.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function embedBatchViaWranglerAi(
+  ai: WranglerAiBinding,
+  texts: readonly string[],
+): Promise<Uint8Array[]> {
+  const result = await ai.run(EMBEDDING_MODEL, { text: [...texts] });
+  if (!Array.isArray(result?.data) || result.data.length !== texts.length) {
+    throw new Error(`Workers AI binding returned unexpected embedding payload`);
+  }
+  return result.data.map((vec) => encodeFloat32Vector(vec, EMBEDDING_DIMS));
+}
+
 export interface ComputeEmbeddingsOptions {
   skipEmbed?: boolean;
   cachePath?: string;
@@ -82,10 +123,10 @@ export interface ComputeEmbeddingsOptions {
 
 /**
  * Compute (or load from cache) 768-dim `f32` embedding blobs for a set of `SearchDocumentInput`s.
- * - Always reuses valid cached embeddings from `.embeddings-v6-cache.json` even when credentials
- *   are absent.
- * - When `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` are set (and `!skipEmbed`), embeds
- *   any uncached documents in batches of 50 and persists the cache after every batch.
+ * - Always reuses valid cached embeddings from `.embeddings-v6-cache.json`.
+ * - When `!skipEmbed`: uses `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` REST API if set,
+ *   otherwise connects to Cloudflare Workers AI via Wrangler's logged-in OAuth session
+ *   (`getPlatformProxy({ remoteBindings: true })`) — no API token required.
  */
 export async function computeSearchEmbeddings(
   docs: readonly SearchDocumentInput[],
@@ -116,41 +157,59 @@ export async function computeSearchEmbeddings(
     return out;
   }
 
-  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
-  const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
-  if (opts.skipEmbed || !accountId || !apiToken) {
+  if (opts.skipEmbed) {
     console.log(
-      `  Embeddings: reused ${out.size} cached vectors; skipping ${pending.length} uncached docs ` +
-        `(${opts.skipEmbed ? "--no-embed passed" : "set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN to populate vector index"})`,
+      `  Embeddings: reused ${out.size} cached vectors; skipping ${pending.length} uncached docs (--no-embed passed)`,
     );
     return out;
   }
 
-  console.log(
-    `  Embeddings: ${out.size} cached, generating ${pending.length} vectors via ${EMBEDDING_MODEL}...`,
-  );
-  const totalBatches = Math.ceil(pending.length / BATCH_SIZE);
-  for (let i = 0; i < pending.length; i += BATCH_SIZE) {
-    const batch = pending.slice(i, i + BATCH_SIZE);
-    const batchNum = Math.floor(i / BATCH_SIZE) + 1;
-    console.log(`    Batch ${batchNum}/${totalBatches} (${batch.length} docs)...`);
-    const vecs = await embedBatchViaCloudflare(
-      accountId,
-      apiToken,
-      batch.map((b) => b.text),
+  const runBatches = async (
+    label: string,
+    embedBatch: (texts: readonly string[]) => Promise<Uint8Array[]>,
+  ) => {
+    console.log(
+      `  Embeddings: ${out.size} cached, generating ${pending.length} vectors via ${EMBEDDING_MODEL} (${label})...`,
     );
-    for (let j = 0; j < batch.length; j++) {
-      const item = batch[j];
-      const vec = vecs[j];
-      out.set(item.id, vec);
-      cache[item.id] = { textHash: item.textHash, vectorB64: vectorToBase64(vec) };
+    const totalBatches = Math.ceil(pending.length / BATCH_SIZE);
+    for (let i = 0; i < pending.length; i += BATCH_SIZE) {
+      const batch = pending.slice(i, i + BATCH_SIZE);
+      const batchNum = Math.floor(i / BATCH_SIZE) + 1;
+      console.log(`    Batch ${batchNum}/${totalBatches} (${batch.length} docs)...`);
+      const vecs = await embedBatch(batch.map((b) => b.text));
+      for (let j = 0; j < batch.length; j++) {
+        const item = batch[j];
+        const vec = vecs[j];
+        out.set(item.id, vec);
+        cache[item.id] = { textHash: item.textHash, vectorB64: vectorToBase64(vec) };
+      }
+      saveCache(cachePath, cache);
+      if (i + BATCH_SIZE < pending.length) {
+        await new Promise((r) => setTimeout(r, 150));
+      }
     }
-    saveCache(cachePath, cache);
-    if (i + BATCH_SIZE < pending.length) {
-      await new Promise((r) => setTimeout(r, 150));
-    }
+    console.log(`  Embeddings ready: ${out.size}/${docs.length} documents embedded.`);
+  };
+
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
+  if (accountId && apiToken) {
+    await runBatches("Cloudflare REST API", (texts) =>
+      embedBatchViaCloudflare(accountId, apiToken, texts),
+    );
+    return out;
   }
 
-  console.log(`  Embeddings ready: ${out.size}/${docs.length} documents embedded.`);
+  try {
+    await withWranglerAiProxy(async (ai) => {
+      await runBatches("Wrangler remote AI binding", (texts) => embedBatchViaWranglerAi(ai, texts));
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `  Embeddings: reused ${out.size} cached vectors; Wrangler remote AI unavailable (${msg.split("\n")[0]}). ` +
+        `Run \`wrangler login\` or set CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN to populate the vector index.`,
+    );
+  }
   return out;
 }
