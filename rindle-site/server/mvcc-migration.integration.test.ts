@@ -7,23 +7,32 @@
 //   - Non-admin comment mutations never leaking `heads.private`
 
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { ulid } from "ulid";
 
+import { migrateV5StoreToV6 } from "../scripts/migrate-v5-to-v6.ts";
+import { EMBEDDING_DIMS, encodeFloat32Vector, searchDocId, vectorToBase64 } from "../shared/search-docs.ts";
 import { framingsQuery, framingQuery } from "../src/components/Framing.queries.ts";
 import { pastesQuery } from "../src/components/Paste.queries.ts";
 import { postQuery } from "../src/components/PostView.queries.ts";
 import { postsQuery } from "../src/components/PostCard.queries.ts";
-import { searchPostsQuery, searchThoughtsQuery } from "../src/components/Search.queries.ts";
+import {
+  hybridSearchQuery,
+  searchPastesQuery,
+  searchPostsQuery,
+  searchThoughtsQuery,
+} from "../src/components/Search.queries.ts";
 import { thoughtQuery, thoughtsQuery } from "../src/components/ThoughtCard.queries.ts";
 import { MvccDatabase, splitSqlStatements, type ObjectStoreAdapter } from "../src/db/mvcc-driver.ts";
 import type { SqlRunner } from "../src/db/types.ts";
 import { FsR2Adapter } from "./db/fs-r2-adapter.ts";
 import { handleDbProxy } from "./db/r2-proxy.ts";
 import { resetServerDb, withServerRead, withServerWrite } from "./db/server-db.ts";
+import { MVCC_STORAGE_PREFIX } from "./db/storage-prefix.ts";
 import wasmNode from "./db/wasm-node.ts";
 import { runAuthoritativeMutation } from "./mutations.ts";
 import {
@@ -155,7 +164,7 @@ test("sqlite-mvcc dual-DB mutations, visibility moves, R2 proxy, capability URLs
       );
     });
 
-    await t.test("savePost writes vertically partitioned body + searchToken and applies zero-GET head to a cold reader", async () => {
+    await t.test("savePost writes vertically partitioned body + searchDocument and applies zero-GET head to a cold reader", async () => {
       // Open a separate read-only client handle BEFORE the mutation
       const baseAdapter = new FsR2Adapter(dir);
       let headGetsAfterWarm = 0;
@@ -226,7 +235,7 @@ test("sqlite-mvcc dual-DB mutations, visibility moves, R2 proxy, capability URLs
       assert.equal(headGetsAfterWarm, 0, "applyRemoteHead must not perform any GET meta/head");
       browserDb.close();
 
-      // Verify post detail join + searchToken search
+      // Verify post detail join + FTS search (exact, Porter-stemmed, prefix, quoted phrase)
       const detail = await runQuery(postQuery, "2026-12-14-mvcc-live", false);
       assert.equal(detail?.html, "<p>Hello MVCC World</p>");
       const list = await runQuery(postsQuery, { limit: 50 }, false);
@@ -234,6 +243,150 @@ test("sqlite-mvcc dual-DB mutations, visibility moves, R2 proxy, capability URLs
       const found = await runQuery(searchPostsQuery, { search: "xylophone", limit: 10 }, false);
       assert.equal(found.length, 1);
       assert.equal(found[0].id, "2026-12-14-mvcc-live");
+
+      const stemmed = await runQuery(hybridSearchQuery, { search: "xylophones", limit: 10 }, false);
+      assert.equal(stemmed.length, 1);
+      assert.equal(stemmed[0].id, "2026-12-14-mvcc-live");
+      assert.equal(stemmed[0].matchMode, "lexical");
+
+      const prefixed = await runQuery(hybridSearchQuery, { search: "xylo", limit: 10 }, false);
+      assert.equal(prefixed.length, 1);
+      assert.equal(prefixed[0].id, "2026-12-14-mvcc-live");
+
+      const phrase = await runQuery(hybridSearchQuery, { search: '"MVCC World"', limit: 10 }, false);
+      assert.equal(phrase.length, 1);
+      assert.equal(phrase[0].id, "2026-12-14-mvcc-live");
+    });
+
+    await t.test("hybridSearchQuery combines FTS + IVF vector search with RRF ranking and cosine distance filtering", async () => {
+      // Seed deterministic 768-dim orthogonal basis vectors:
+      //   axis 0 = "database architecture" concept
+      //   axis 1 = "culinary" concept (unrelated)
+      const makeAxisVec = (weights: Record<number, number>): Uint8Array => {
+        const arr = new Array<number>(EMBEDDING_DIMS).fill(0);
+        for (const [axis, w] of Object.entries(weights)) arr[Number(axis)] = w;
+        return encodeFloat32Vector(arr);
+      };
+
+      const dbConceptVec = makeAxisVec({ 0: 1.0 });
+      const weakConceptVec = makeAxisVec({ 0: 0.4, 1: 0.9165 }); // cosine sim ~0.4 -> dist ~0.60 > 0.42
+      const unrelatedVec = makeAxisVec({ 1: 1.0 }); // cosine sim 0 -> dist 1.0
+
+      // Add a second post that shares NO lexical terms with "distributed storage"
+      // but sits right on axis 0, plus a culinary post with weak similarity.
+      const semanticOnlyPostId = "2026-12-14-semantic-only";
+      const distantPostId = "2026-12-14-culinary-distant";
+      for (const p of [
+        {
+          id: semanticOnlyPostId,
+          title: "Immutability in Object Stores",
+          body: "Content-addressed segments allow lock-free snapshots across global edge nodes.",
+          publishedAt: Date.parse("2026-12-13T00:00:00Z"),
+        },
+        {
+          id: distantPostId,
+          title: "Sourdough Hydration Ratios",
+          body: "Fermentation temperatures and baker percentages for rustic loaves.",
+          publishedAt: Date.parse("2026-12-12T00:00:00Z"),
+        },
+      ]) {
+        await runAuthoritativeMutation(
+          "savePost",
+          {
+            post: {
+              id: p.id,
+              title: p.title,
+              date: "2026-12-13",
+              publishedAt: p.publishedAt,
+              description: "",
+              thesis: null,
+              tags: "[]",
+              concern: "[]",
+              form: "essay",
+              kind: "original",
+              image: null,
+              html: `<p>${p.body}</p>`,
+              body: p.body,
+              cardImage: null,
+              pinned: 0,
+              readingMinutes: 1,
+              color: null,
+              contentRevision: ulid(),
+              colorRevision: null,
+              colorProjectionVersion: null,
+              colorStatus: "pending",
+            },
+            facets: [],
+            postAuthorId: ulid(),
+          },
+          ADMIN,
+        );
+      }
+
+      // Attach embeddings directly to main.searchDocument and compact the IVF index
+      await withServerWrite(async (db) => {
+        const { publishedHeads } = await db.withWriteTransaction(async (tx) => {
+          await tx.exec(`UPDATE main.searchDocument SET embedding = ? WHERE id = ?`, [
+            dbConceptVec,
+            searchDocId("post", "2026-12-14-mvcc-live"),
+          ]);
+          await tx.exec(`UPDATE main.searchDocument SET embedding = ? WHERE id = ?`, [
+            dbConceptVec,
+            searchDocId("post", semanticOnlyPostId),
+          ]);
+          await tx.exec(`UPDATE main.searchDocument SET embedding = ? WHERE id = ?`, [
+            weakConceptVec,
+            searchDocId("post", distantPostId),
+          ]);
+        });
+        await db.exec(`PRAGMA main.vec_compact('search_doc_vec')`);
+        return { result: null, publishedHeads };
+      });
+
+      // Query lexically matches `mvcc-live` ("xylophone") AND semantically matches BOTH `mvcc-live`
+      // and `semantic-only` on axis 0. `culinary-distant` has dist ~0.60 > MAX_SEMANTIC_ONLY_DISTANCE
+      // so it must be filtered out!
+      const hybridHits = await runQuery(
+        hybridSearchQuery,
+        {
+          search: "xylophone",
+          limit: 10,
+          vectorB64: vectorToBase64(dbConceptVec),
+        },
+        false,
+      );
+      assert.equal(hybridHits.length, 2, `Expected 2 hits (1 hybrid + 1 semantic), got ${hybridHits.length}`);
+      assert.equal(hybridHits[0].id, "2026-12-14-mvcc-live", "Hybrid match must rank #1 via RRF");
+      assert.equal(hybridHits[0].matchMode, "hybrid");
+      assert.equal(hybridHits[1].id, semanticOnlyPostId);
+      assert.equal(hybridHits[1].matchMode, "semantic");
+
+      // Pure semantic query (zero lexical matches anywhere) returns axis-0 docs only
+      const semanticOnly = await runQuery(
+        hybridSearchQuery,
+        {
+          search: "unmatchedqueryterm",
+          limit: 10,
+          vectorB64: vectorToBase64(dbConceptVec),
+        },
+        false,
+      );
+      assert.equal(semanticOnly.length, 2);
+      assert.ok(semanticOnly.every((h) => h.matchMode === "semantic"));
+
+      // Orthogonal query vector (axis 1) finds only the distant culinary doc? Wait: weakConceptVec
+      // has axis 1 = 0.9165 (dist ~0.08 < 0.42), while dbConceptVec has axis 1 = 0 (dist 1.0 > 0.42)!
+      const culinaryHits = await runQuery(
+        hybridSearchQuery,
+        {
+          search: "unmatchedqueryterm",
+          limit: 10,
+          vectorB64: vectorToBase64(unrelatedVec),
+        },
+        false,
+      );
+      assert.equal(culinaryHits.length, 1);
+      assert.equal(culinaryHits[0].id, distantPostId);
     });
 
     await t.test("thought create + public <-> private cross-DB visibility moves leave zero leaks", async () => {
@@ -404,9 +557,33 @@ test("sqlite-mvcc dual-DB mutations, visibility moves, R2 proxy, capability URLs
       assert.equal(rawResp.headers.get("Cache-Control"), "private, no-store");
       assert.match(await rawResp.text(), /Hidden body line 2/);
 
-      // Sharing moves paste + its comments into public DB
+      // Sharing moves paste + its comments into public DB and preserves existing searchDocument embedding
+      const pasteVecArr = new Array<number>(EMBEDDING_DIMS).fill(0);
+      pasteVecArr[7] = 1;
+      const pasteVec = encodeFloat32Vector(pasteVecArr);
+      await withServerWrite(async (db) => {
+        const { publishedHeads } = await db.withWriteTransaction(async (tx) => {
+          await tx.exec(`UPDATE priv.searchDocument SET embedding = ? WHERE id = ?`, [
+            pasteVec,
+            searchDocId("paste", childId),
+          ]);
+        });
+        return { result: null, publishedHeads };
+      });
+
       await runAuthoritativeMutation("setPasteShared", { id: childId, shared: 1, sharedAt: 13_000 }, ADMIN);
       assert.equal((await runQuery(pastesQuery, { limit: 40 }, false)).length, 1);
+      assert.equal((await runQuery(searchPastesQuery, { search: "Secret Fork", limit: 10 }, false)).length, 1);
+      const movedDoc = await withServerRead(
+        (db) =>
+          db.queryOne<{ embedding: Uint8Array | null }>(
+            `SELECT embedding FROM main.searchDocument WHERE id = ?`,
+            [searchDocId("paste", childId)],
+          ),
+        { includePrivate: false, fresh: true },
+      );
+      assert.ok(movedDoc?.embedding instanceof Uint8Array);
+      assert.deepEqual(movedDoc.embedding, pasteVec, "setPasteShared must preserve searchDocument embedding");
       const publicCommentRows = await withServerRead(
         (db) => db.query<{ body: string }>("SELECT body FROM main.pasteComment WHERE pasteId = ?", [childId]),
         { includePrivate: false },
@@ -502,8 +679,10 @@ test("sqlite-mvcc dual-DB mutations, visibility moves, R2 proxy, capability URLs
       );
       assert.equal(notMod.status, 304);
 
-      // Segment 206 Range read
-      const segFiles = (await readdir(join(dir, "public", "seg"))).filter((f) => f.endsWith(".cow"));
+      // Segment 206 Range read (stored under `v6/seg/` in Format v6)
+      const segFiles = (await readdir(join(dir, "public", MVCC_STORAGE_PREFIX, "seg"))).filter((f) =>
+        f.endsWith(".cow"),
+      );
       assert.ok(segFiles.length > 0, "expected at least one .cow segment in public DB");
       const segResp = await handleDbProxy(
         new Request(`http://localhost/api/db/public/seg/${segFiles[0]}`, {
@@ -520,5 +699,135 @@ test("sqlite-mvcc dual-DB mutations, visibility moves, R2 proxy, capability URLs
     if (prevDir === undefined) delete process.env.MVCC_R2_DIR;
     else process.env.MVCC_R2_DIR = prevDir;
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("migrateV5StoreToV6 migrates a live Format v5 dual-DB store to Format v6 with parity and FTS search", async (t) => {
+  const v5WasmPath = resolve("src/db/wasm/sqlite_mvcc_lib.v5.wasm");
+  if (!existsSync(v5WasmPath)) {
+    t.skip("Format v5 WASM backup (src/db/wasm/sqlite_mvcc_lib.v5.wasm) not present");
+    return;
+  }
+
+  const workDir = await mkdtemp(join(tmpdir(), "mvcc-v5-to-v6-int-"));
+  try {
+    const v5Module = new WebAssembly.Module(await readFile(v5WasmPath));
+    const v5Adapter = new FsR2Adapter(workDir, "");
+
+    const v5Schema = `
+      CREATE TABLE IF NOT EXISTS post (
+        id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, date TEXT, publishedAt REAL NOT NULL,
+        description TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]', concern TEXT NOT NULL DEFAULT '[]',
+        author TEXT NOT NULL DEFAULT '[]', form TEXT, kind TEXT, image TEXT, cardImage TEXT,
+        pinned REAL NOT NULL DEFAULT 0, readingMinutes REAL NOT NULL DEFAULT 1, color TEXT,
+        contentRevision TEXT NOT NULL DEFAULT '', colorRevision TEXT, colorProjectionVersion TEXT,
+        colorStatus TEXT NOT NULL DEFAULT 'pending', thesis TEXT
+      );
+      CREATE TABLE IF NOT EXISTS postBody (id TEXT NOT NULL PRIMARY KEY, html TEXT NOT NULL, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS thought (
+        id TEXT NOT NULL PRIMARY KEY, authorId TEXT NOT NULL, body TEXT NOT NULL, bodyHash TEXT NOT NULL,
+        createdAt REAL NOT NULL, updatedAt REAL NOT NULL, version REAL NOT NULL DEFAULT 1, parentId TEXT,
+        color TEXT, private REAL NOT NULL DEFAULT 0, contentRevision TEXT NOT NULL,
+        colorRevision TEXT, colorProjectionVersion TEXT, colorStatus TEXT NOT NULL DEFAULT 'pending'
+      );
+      CREATE TABLE IF NOT EXISTS paste (
+        id TEXT NOT NULL PRIMARY KEY, authorId TEXT NOT NULL, language TEXT NOT NULL DEFAULT 'markdown',
+        title TEXT, createdAt REAL NOT NULL, parentId TEXT, shared REAL NOT NULL DEFAULT 0,
+        sharedAt REAL, excerpt TEXT NOT NULL DEFAULT '', contentRevision TEXT NOT NULL DEFAULT '', updatedAt REAL
+      );
+      CREATE TABLE IF NOT EXISTS pasteBody (id TEXT NOT NULL PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS searchToken (
+        id TEXT NOT NULL PRIMARY KEY, token TEXT NOT NULL, itemKind TEXT NOT NULL,
+        itemId TEXT NOT NULL, rank REAL NOT NULL
+      );
+    `;
+    const v5Ddl = splitSqlStatements(v5Schema);
+
+    // Seed public v5 DB
+    const pubV5 = new MvccDatabase({ wasmModule: v5Module, adapter: v5Adapter, allowRemoteWrites: true });
+    await pubV5.open("s3://public");
+    await pubV5.withWriteTransaction(async (tx) => {
+      for (const s of v5Ddl) await tx.exec(s);
+      await tx.exec(
+        `INSERT INTO post (id, title, publishedAt, description, tags, concern, contentRevision) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        ["2026-01-01-v5", "Legacy Format Post", 1000, "Migrated cleanly", '["software"]', '["systems"]', "r1"],
+      );
+      await tx.exec(`INSERT INTO postBody (id, html, body) VALUES (?, ?, ?)`, [
+        "2026-01-01-v5",
+        "<p>Albatross</p>",
+        "Albatross soaring over immutable storage.",
+      ]);
+      await tx.exec(
+        `INSERT INTO thought (id, authorId, body, bodyHash, createdAt, updatedAt, private, contentRevision) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["t-pub", "a1", "Public v5 thought about telemetry", "h1", 2000, 2000, 0, "r2"],
+      );
+      await tx.exec(
+        `INSERT INTO searchToken (id, token, itemKind, itemId, rank) VALUES (?, ?, ?, ?, ?)`,
+        ["tok1", "albatross", "post", "2026-01-01-v5", 1000],
+      );
+    });
+    pubV5.close();
+
+    // Seed private v5 DB
+    const privV5 = new MvccDatabase({ wasmModule: v5Module, adapter: v5Adapter, allowRemoteWrites: true });
+    await privV5.open("s3://private");
+    await privV5.withWriteTransaction(async (tx) => {
+      for (const s of v5Ddl) await tx.exec(s);
+      await tx.exec(
+        `INSERT INTO thought (id, authorId, body, bodyHash, createdAt, updatedAt, private, contentRevision) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["t-priv", "a1", "Private v5 thought about obsidian", "h2", 3000, 3000, 1, "r3"],
+      );
+      await tx.exec(
+        `INSERT INTO paste (id, authorId, language, title, createdAt, shared, excerpt, contentRevision) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ["p-priv", "a1", "markdown", "Private Draft", 4000, 0, "draft excerpt", "r4"],
+      );
+      await tx.exec(`INSERT INTO pasteBody (id, body) VALUES (?, ?)`, ["p-priv", "Private draft body text"]);
+    });
+    privV5.close();
+
+    // Run live Format v5 -> Format v6 migration
+    const summary = await migrateV5StoreToV6({
+      source: { kind: "local", dir: workDir, prefix: "" },
+      outDir: workDir,
+      targetPrefix: MVCC_STORAGE_PREFIX,
+      v5WasmPath,
+      skipEmbed: true,
+      cachePath: join(workDir, "no-cache.json"),
+    });
+
+    assert.equal(summary.tableCounts.post.public, 1);
+    assert.equal(summary.tableCounts.thought.public, 1);
+    assert.equal(summary.tableCounts.thought.private, 1);
+    assert.equal(summary.tableCounts.paste.private, 1);
+    assert.equal(summary.pubSearchDocs, 2);
+    assert.equal(summary.privSearchDocs, 2);
+
+    // Verify legacy v5 head files remain completely untouched alongside `v6/`
+    assert.ok(existsSync(join(workDir, "public", "meta", "head")));
+    assert.ok(existsSync(join(workDir, "public", "v6", "meta", "head")));
+
+    // Cold-query the newly migrated Format v6 store with FTS
+    const v6Db = new MvccDatabase({
+      wasmModule: wasmNode,
+      adapter: new FsR2Adapter(workDir, MVCC_STORAGE_PREFIX),
+      allowRemoteWrites: false,
+    });
+    try {
+      await v6Db.open("s3://public");
+      await v6Db.attach("s3://private", "priv");
+      const pubHit = await v6Db.query<{ id: string }>(
+        `SELECT id FROM main.searchDocument WHERE fts_match('main.search_doc_fts', 'albatross', 5)`,
+      );
+      assert.deepEqual(pubHit.map((r) => r.id), ["post:2026-01-01-v5"]);
+
+      const privHit = await v6Db.query<{ id: string }>(
+        `SELECT id FROM priv.searchDocument WHERE fts_match('priv.search_doc_fts', 'obsidian', 5)`,
+      );
+      assert.deepEqual(privHit.map((r) => r.id), ["thought:t-priv"]);
+    } finally {
+      v6Db.close();
+    }
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
   }
 });

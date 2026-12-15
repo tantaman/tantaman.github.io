@@ -293,7 +293,11 @@ function PaletteResultsPanel({
               <small>{result.preview}</small>
             </span>
             <span className="search-palette-result-meta">
-              {result.kind === "paste" ? result.language : result.date}
+              {result.matchMode === "semantic"
+                ? "semantic"
+                : result.kind === "paste"
+                  ? result.language
+                  : result.date}
             </span>
           </button>
         ))}

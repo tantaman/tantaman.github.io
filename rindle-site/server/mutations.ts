@@ -7,7 +7,8 @@
 //   2. Validates untrusted wire args via the shared Zod schemas (`shared/mutation-schemas.ts`).
 //   3. Executes parameterized SQL inside `withServerWrite` against `main` (`public`) and/or `priv`
 //      (`private`) with automatic HTTP 412 CAS conflict retry.
-//   4. Maintains vertically partitioned body tables (`postBody`, `pasteBody`) and `searchToken`.
+//   4. Maintains vertically partitioned body tables (`postBody`, `pasteBody`) and `searchDocument`
+//      (indexed natively via sqlite-mvcc FTS/BM25 and IVF vector indexes).
 //   5. Performs cross-DB visibility moves (public <-> private) as two crash-safe single-DB
 //      transactions (insert destination -> delete source).
 //   6. Schedules post-commit side effects (`cleanupPasteFiles`, `scheduleThoughtEnrichments`,
@@ -23,13 +24,17 @@ import {
   type MutationName,
 } from "../shared/mutation-schemas.ts";
 import {
-  extractSearchTokens,
-  searchTokenId,
+  buildPasteSearchDoc,
+  buildPostSearchDoc,
+  buildThoughtSearchDoc,
+  searchDocId,
+  type SearchDocumentInput,
   type SearchItemKind,
-} from "../shared/search-tokens.ts";
+} from "../shared/search-docs.ts";
 import type { MvccDatabase, PublishedHead, SqlRow, SqlValue } from "../src/db/mvcc-driver.ts";
 import type { EncodedRemoteHead, MutateResponsePayload } from "../src/db/types.ts";
 import { createServerSql, withServerWrite } from "./db/server-db.ts";
+import { scheduleSearchEmbedding } from "./embeddings.ts";
 import { cleanupPasteFiles } from "./paste-file-cleanup.ts";
 import {
   scheduleMovieEnrichment,
@@ -105,31 +110,50 @@ function resolveEnrichmentConfig(): ThoughtEnrichmentConfig {
   };
 }
 
-async function replaceSearchTokens(
+async function upsertSearchDocument(
   tx: TxHandle,
   schema: Schema,
-  itemKind: SearchItemKind,
-  itemId: string,
-  rank: number,
-  texts: Array<string | null | undefined>,
+  doc: SearchDocumentInput,
+  embedding: Uint8Array | null = null,
 ): Promise<void> {
-  await tx.exec(`DELETE FROM ${schema}.searchToken WHERE itemKind = ? AND itemId = ?`, [itemKind, itemId]);
-  const tokens = extractSearchTokens(...texts);
-  for (const token of tokens) {
-    await tx.exec(
-      `INSERT OR REPLACE INTO ${schema}.searchToken (id, token, itemKind, itemId, rank) VALUES (?, ?, ?, ?, ?)`,
-      [searchTokenId(itemKind, itemId, token), token, itemKind, itemId, rank],
-    );
-  }
+  await tx.exec(
+    `INSERT OR REPLACE INTO ${schema}.searchDocument
+     (id, itemKind, itemId, title, meta, body, rank, contentRevision, embedding)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      doc.id,
+      doc.itemKind,
+      doc.itemId,
+      doc.title,
+      doc.meta,
+      doc.body,
+      doc.rank,
+      doc.contentRevision,
+      embedding,
+    ],
+  );
 }
 
-async function deleteSearchTokens(
+async function deleteSearchDocument(
   tx: TxHandle,
   schema: Schema,
   itemKind: SearchItemKind,
   itemId: string,
 ): Promise<void> {
-  await tx.exec(`DELETE FROM ${schema}.searchToken WHERE itemKind = ? AND itemId = ?`, [itemKind, itemId]);
+  await tx.exec(`DELETE FROM ${schema}.searchDocument WHERE id = ?`, [searchDocId(itemKind, itemId)]);
+}
+
+async function readExistingSearchEmbedding(
+  db: MvccDatabase,
+  schema: Schema,
+  itemKind: SearchItemKind,
+  itemId: string,
+): Promise<Uint8Array | null> {
+  const row = await db.queryOne<{ embedding: Uint8Array | null }>(
+    `SELECT embedding FROM ${schema}.searchDocument WHERE id = ?`,
+    [searchDocId(itemKind, itemId)],
+  );
+  return row?.embedding instanceof Uint8Array ? row.embedding : null;
 }
 
 async function locateRow<T extends object = SqlRow>(
@@ -301,7 +325,8 @@ export async function runAuthoritativeMutation(
         invalidated.add("postFacet");
         invalidated.add("postAuthor");
         invalidated.add("author");
-        invalidated.add("searchToken");
+        invalidated.add("searchDocument");
+        const postSearchDoc = buildPostSearchDoc(a.post);
         const { publishedHeads: h } = await db.withWriteTransaction(async (tx) => {
           const p = a.post;
           await tx.exec(
@@ -336,11 +361,10 @@ export async function runAuthoritativeMutation(
             `INSERT INTO main.postAuthor (id, postId, authorId, position) VALUES (?, ?, ?, 0)`,
             [a.postAuthorId, p.id, actingUser.subject],
           );
-          await replaceSearchTokens(tx, "main", "post", p.id, p.publishedAt, [
-            p.title, p.description, p.body, p.tags, p.concern,
-          ]);
+          await upsertSearchDocument(tx, "main", postSearchDoc);
         });
         mergeHeads(allHeads, h);
+        postCommitTasks.push(() => scheduleSearchEmbedding("main", postSearchDoc));
         break;
       }
 
@@ -351,14 +375,14 @@ export async function runAuthoritativeMutation(
         invalidated.add("postFacet");
         invalidated.add("postAuthor");
         invalidated.add("postComment");
-        invalidated.add("searchToken");
+        invalidated.add("searchDocument");
         const { publishedHeads: h } = await db.withWriteTransaction(async (tx) => {
           await tx.exec(`DELETE FROM main.postFacet WHERE postId = ?`, [a.id]);
           await tx.exec(`DELETE FROM main.postAuthor WHERE postId = ?`, [a.id]);
           await tx.exec(`DELETE FROM main.postComment WHERE postId = ?`, [a.id]);
           await tx.exec(`DELETE FROM main.postBody WHERE id = ?`, [a.id]);
           await tx.exec(`DELETE FROM main.post WHERE id = ?`, [a.id]);
-          await deleteSearchTokens(tx, "main", "post", a.id);
+          await deleteSearchDocument(tx, "main", "post", a.id);
         });
         mergeHeads(allHeads, h);
         break;
@@ -481,7 +505,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("pasteBody");
         invalidated.add("pasteAttachment");
         invalidated.add("pasteFile");
-        invalidated.add("searchToken");
+        invalidated.add("searchDocument");
 
         let inherited: Array<{
           storageKey: string;
@@ -512,14 +536,24 @@ export async function runAuthoritativeMutation(
           throw httpError(400, "Body or at least one file is required.");
         }
 
+        const createdTitle = a.paste.title ?? inherited[0]?.fileName ?? a.attachments?.[0]?.fileName ?? null;
+        const createdPasteDoc = buildPasteSearchDoc({
+          id: a.paste.id,
+          title: createdTitle,
+          excerpt: a.paste.excerpt,
+          language: a.paste.language,
+          body: a.paste.body,
+          shared: 0,
+          sharedAt: null,
+          createdAt: a.paste.createdAt,
+        });
         const { publishedHeads: h } = await db.withWriteTransaction(async (tx) => {
-          const title = a.paste.title ?? inherited[0]?.fileName ?? a.attachments?.[0]?.fileName ?? null;
           await tx.exec(
             `INSERT INTO priv.paste
              (id, authorId, language, title, createdAt, parentId, shared, sharedAt, excerpt, contentRevision, updatedAt)
              VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, '', NULL)`,
             [
-              a.paste.id, actingUser.subject, a.paste.language, title,
+              a.paste.id, actingUser.subject, a.paste.language, createdTitle,
               a.paste.createdAt, a.paste.parentId, a.paste.excerpt,
             ],
           );
@@ -540,12 +574,11 @@ export async function runAuthoritativeMutation(
           if (a.attachments && a.attachments.length > 0) {
             await attachPasteFilesInTx(tx, "priv", a.paste.id, a.attachments);
           }
-          await replaceSearchTokens(tx, "priv", "paste", a.paste.id, a.paste.createdAt, [
-            title, a.paste.body, a.paste.excerpt, a.paste.language,
-          ]);
+          await upsertSearchDocument(tx, "priv", createdPasteDoc);
         });
         mergeHeads(allHeads, h);
         postCommitTasks.push(() => cleanupPasteFiles(createServerSql("priv")));
+        postCommitTasks.push(() => scheduleSearchEmbedding("priv", createdPasteDoc));
         break;
       }
 
@@ -593,7 +626,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("pasteAttachment");
         invalidated.add("pasteFile");
         invalidated.add("pasteRevision");
-        invalidated.add("searchToken");
+        invalidated.add("searchDocument");
 
         // 1. Insert revision into `priv.pasteRevision` first (revisions are always admin-only in `priv`).
         if (loc.schema === "main") {
@@ -607,6 +640,7 @@ export async function runAuthoritativeMutation(
           mergeHeads(allHeads, revHeads);
         }
 
+        let editedPasteDoc: SearchDocumentInput | null = null;
         // 2. Update paste + attachments + body in its owning DB (`main` or `priv`).
         const { publishedHeads: h } = await db.withWriteTransaction(async (tx) => {
           if (loc.schema === "priv") {
@@ -634,17 +668,26 @@ export async function runAuthoritativeMutation(
             [a.excerpt, a.language, nextTitle, a.revisionId, a.updatedAt, a.id],
           );
           await tx.exec(`INSERT OR REPLACE INTO ${loc.schema}.pasteBody (id, body) VALUES (?, ?)`, [a.id, a.body]);
-          await replaceSearchTokens(
-            tx,
-            loc.schema,
-            "paste",
-            a.id,
-            Number(loc.row.shared === 1 ? (loc.row.sharedAt ?? loc.row.createdAt) : loc.row.createdAt),
-            [nextTitle, a.body, a.excerpt, a.language],
-          );
+          editedPasteDoc = buildPasteSearchDoc({
+            id: a.id,
+            title: nextTitle,
+            excerpt: a.excerpt,
+            language: a.language,
+            body: a.body,
+            shared: loc.row.shared,
+            sharedAt: loc.row.sharedAt,
+            createdAt: loc.row.createdAt,
+            updatedAt: a.updatedAt,
+            contentRevision: a.revisionId,
+          });
+          await upsertSearchDocument(tx, loc.schema, editedPasteDoc);
         });
         mergeHeads(allHeads, h);
         postCommitTasks.push(() => cleanupPasteFiles(createServerSql(loc.schema)));
+        if (editedPasteDoc) {
+          const docToEmbed = editedPasteDoc;
+          postCommitTasks.push(() => scheduleSearchEmbedding(loc.schema, docToEmbed));
+        }
         break;
       }
 
@@ -682,12 +725,17 @@ export async function runAuthoritativeMutation(
         invalidated.add("pasteAttachment");
         invalidated.add("pasteFile");
         invalidated.add("pasteComment");
-        invalidated.add("searchToken");
+        invalidated.add("searchDocument");
 
         if (loc.schema === dst) {
           const { publishedHeads: h } = await db.withWriteTransaction(async (tx) => {
             await tx.exec(`UPDATE ${dst}.paste SET shared = ?, sharedAt = ? WHERE id = ?`, [
               a.shared, a.sharedAt, a.id,
+            ]);
+            const nextRank = Number(a.shared === 1 ? (a.sharedAt ?? loc.row.createdAt ?? 0) : (loc.row.createdAt ?? 0));
+            await tx.exec(`UPDATE ${dst}.searchDocument SET rank = ? WHERE id = ?`, [
+              nextRank,
+              searchDocId("paste", a.id),
             ]);
           });
           mergeHeads(allHeads, h);
@@ -711,22 +759,28 @@ export async function runAuthoritativeMutation(
             const pf = await db.queryOne<Record<string, SqlValue>>(`SELECT * FROM ${src}.pasteFile WHERE id = ?`, [key]);
             if (pf) fileRows.push(pf);
           }
+          const existingEmb = await readExistingSearchEmbedding(db, src, "paste", a.id);
 
           const updatedPaste = { ...loc.row, shared: a.shared, sharedAt: a.sharedAt };
+          const movedPasteDoc = buildPasteSearchDoc({
+            id: a.id,
+            title: loc.row.title != null ? String(loc.row.title) : null,
+            excerpt: String(loc.row.excerpt ?? ""),
+            language: String(loc.row.language ?? ""),
+            body: String(bodyRow?.body ?? ""),
+            shared: a.shared,
+            sharedAt: a.sharedAt,
+            createdAt: Number(loc.row.createdAt ?? 0),
+            updatedAt: loc.row.updatedAt != null ? Number(loc.row.updatedAt) : null,
+            contentRevision: String(loc.row.contentRevision ?? ""),
+          });
           const { publishedHeads: dstHeads } = await db.withWriteTransaction(async (tx) => {
             await insertRowObject(tx, dst, "paste", updatedPaste, "INSERT OR REPLACE");
             if (bodyRow) await insertRowObject(tx, dst, "pasteBody", bodyRow, "INSERT OR REPLACE");
             for (const pf of fileRows) await insertRowObject(tx, dst, "pasteFile", pf, "INSERT OR REPLACE");
             for (const att of atts) await insertRowObject(tx, dst, "pasteAttachment", att, "INSERT OR REPLACE");
             for (const c of comments) await insertRowObject(tx, dst, "pasteComment", c, "INSERT OR REPLACE");
-            await replaceSearchTokens(
-              tx,
-              dst,
-              "paste",
-              a.id,
-              Number(a.shared === 1 ? (a.sharedAt ?? loc.row.createdAt ?? 0) : (loc.row.createdAt ?? 0)),
-              [String(loc.row.title ?? ""), String(bodyRow?.body ?? ""), String(loc.row.excerpt ?? ""), String(loc.row.language ?? "")],
-            );
+            await upsertSearchDocument(tx, dst, movedPasteDoc, existingEmb);
           });
           mergeHeads(allHeads, dstHeads);
 
@@ -735,9 +789,12 @@ export async function runAuthoritativeMutation(
             await tx.exec(`DELETE FROM ${src}.pasteAttachment WHERE pasteId = ?`, [a.id]);
             await tx.exec(`DELETE FROM ${src}.pasteBody WHERE id = ?`, [a.id]);
             await tx.exec(`DELETE FROM ${src}.paste WHERE id = ?`, [a.id]);
-            await deleteSearchTokens(tx, src, "paste", a.id);
+            await deleteSearchDocument(tx, src, "paste", a.id);
           });
           mergeHeads(allHeads, srcHeads);
+          if (!existingEmb) {
+            postCommitTasks.push(() => scheduleSearchEmbedding(dst, movedPasteDoc));
+          }
         }
         break;
       }
@@ -754,7 +811,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("pasteComment");
         invalidated.add("framingNode");
         invalidated.add("framingEdge");
-        invalidated.add("searchToken");
+        invalidated.add("searchDocument");
 
         // Reconnect forks & remove dangling framing references in BOTH schemas cleanly.
         for (const schema of ["main", "priv"] as const) {
@@ -790,7 +847,7 @@ export async function runAuthoritativeMutation(
               await tx.exec(`DELETE FROM ${schema}.pasteComment WHERE pasteId = ?`, [a.id]);
               await tx.exec(`DELETE FROM ${schema}.pasteBody WHERE id = ?`, [a.id]);
               await tx.exec(`DELETE FROM ${schema}.paste WHERE id = ?`, [a.id]);
-              await deleteSearchTokens(tx, schema, "paste", a.id);
+              await deleteSearchDocument(tx, schema, "paste", a.id);
             }
           });
           mergeHeads(allHeads, h);
@@ -818,7 +875,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("thoughtMovie");
         invalidated.add("album");
         invalidated.add("thoughtAlbum");
-        invalidated.add("searchToken");
+        invalidated.add("searchDocument");
 
         if (a.thought.parentId !== null) {
           const parentLoc = await locateRow<{ id: string }>(db, "thought", a.thought.parentId);
@@ -1017,7 +1074,7 @@ export async function runAuthoritativeMutation(
             );
           }
 
-          await replaceSearchTokens(tx, schema, "thought", a.thought.id, a.thought.createdAt, [a.thought.body]);
+          await upsertSearchDocument(tx, schema, buildThoughtSearchDoc(a.thought));
         });
         mergeHeads(allHeads, h);
 
@@ -1045,6 +1102,7 @@ export async function runAuthoritativeMutation(
         postCommitTasks.push(() =>
           scheduleThoughtEnrichments(createServerSql(schema), a.enrichments, resolveEnrichmentConfig()),
         );
+        postCommitTasks.push(() => scheduleSearchEmbedding(schema, buildThoughtSearchDoc(a.thought)));
         break;
       }
 
@@ -1097,10 +1155,18 @@ export async function runAuthoritativeMutation(
         invalidated.add("thoughtAttachment");
         invalidated.add("thoughtTag");
         invalidated.add("tag");
-        invalidated.add("searchToken");
+        invalidated.add("searchDocument");
 
         // 1. Apply in-place updates in `src` first (or directly compute updated row for move)
         if (src === dst) {
+          const editedThoughtDoc = bodyChanged
+            ? buildThoughtSearchDoc({
+                id: a.id,
+                body: a.body,
+                createdAt: Number(cur.createdAt),
+                contentRevision: a.contentRevision,
+              })
+            : null;
           const { publishedHeads: h } = await db.withWriteTransaction(async (tx) => {
             if (bodyChanged) {
               await tx.exec(
@@ -1132,7 +1198,9 @@ export async function runAuthoritativeMutation(
                 const rem = await tx.queryOne(`SELECT id FROM ${src}.thoughtTag WHERE tagId = ? LIMIT 1`, [tagId]);
                 if (!rem) await tx.exec(`DELETE FROM ${src}.tag WHERE id = ?`, [tagId]);
               }
-              await replaceSearchTokens(tx, src, "thought", a.id, Number(cur.createdAt), [a.body]);
+              if (editedThoughtDoc) {
+                await upsertSearchDocument(tx, src, editedThoughtDoc);
+              }
             }
             for (const att of a.attachments) {
               await tx.exec(
@@ -1143,6 +1211,9 @@ export async function runAuthoritativeMutation(
             }
           });
           mergeHeads(allHeads, h);
+          if (editedThoughtDoc) {
+            postCommitTasks.push(() => scheduleSearchEmbedding(src, editedThoughtDoc));
+          }
         } else {
           // Cross-DB visibility move for a thought and all thought-owned child records!
           invalidated.add("event");
@@ -1202,6 +1273,14 @@ export async function runAuthoritativeMutation(
               : {}),
           };
 
+          const existingEmb = bodyChanged ? null : await readExistingSearchEmbedding(db, src, "thought", a.id);
+          const movedThoughtDoc = buildThoughtSearchDoc({
+            id: a.id,
+            body: String(updatedThought.body),
+            createdAt: Number(cur.createdAt),
+            contentRevision: String(updatedThought.contentRevision ?? cur.contentRevision ?? ""),
+          });
+
           // Phase 1: Insert into destination DB
           const { publishedHeads: dstHeads } = await db.withWriteTransaction(async (tx) => {
             await insertRowObject(tx, dst, "thought", updatedThought, "INSERT OR REPLACE");
@@ -1244,7 +1323,7 @@ export async function runAuthoritativeMutation(
             for (const r of taRows) await insertRowObject(tx, dst, "thoughtAlbum", r, "INSERT OR REPLACE");
             for (const r of bmProfiles) await insertRowObject(tx, dst, "bookmark", r, "INSERT OR IGNORE");
             for (const r of tbRows) await insertRowObject(tx, dst, "thoughtBookmark", r, "INSERT OR REPLACE");
-            await replaceSearchTokens(tx, dst, "thought", a.id, Number(cur.createdAt), [String(updatedThought.body)]);
+            await upsertSearchDocument(tx, dst, movedThoughtDoc, existingEmb);
           });
           mergeHeads(allHeads, dstHeads);
 
@@ -1265,9 +1344,12 @@ export async function runAuthoritativeMutation(
               if (!rem) await tx.exec(`DELETE FROM ${src}.tag WHERE id = ?`, [tid]);
             }
             await tx.exec(`DELETE FROM ${src}.thought WHERE id = ?`, [a.id]);
-            await deleteSearchTokens(tx, src, "thought", a.id);
+            await deleteSearchDocument(tx, src, "thought", a.id);
           });
           mergeHeads(allHeads, srcHeads);
+          if (!existingEmb) {
+            postCommitTasks.push(() => scheduleSearchEmbedding(dst, movedThoughtDoc));
+          }
         }
         break;
       }
@@ -1307,7 +1389,7 @@ export async function runAuthoritativeMutation(
         for (const t of [
           "thought", "thoughtHistory", "thoughtAttachment", "thoughtTag", "tag", "thoughtEdge",
           "event", "question", "location", "book", "thoughtMovie", "thoughtAlbum", "thoughtBookmark",
-          "clusterMembership", "task", "project", "framingNode", "framingEdge", "searchToken",
+          "clusterMembership", "task", "project", "framingNode", "framingEdge", "searchDocument",
         ]) {
           invalidated.add(t);
         }
@@ -1347,7 +1429,7 @@ export async function runAuthoritativeMutation(
               await tx.exec(`DELETE FROM ${schema}.thoughtMovie WHERE thoughtId = ?`, [tid]);
               await tx.exec(`DELETE FROM ${schema}.thoughtAlbum WHERE thoughtId = ?`, [tid]);
               await tx.exec(`DELETE FROM ${schema}.thoughtBookmark WHERE thoughtId = ?`, [tid]);
-              await deleteSearchTokens(tx, schema, "thought", tid);
+              await deleteSearchDocument(tx, schema, "thought", tid);
             }
             for (const tagId of orphanedTags) {
               const rem = await tx.queryOne(`SELECT id FROM ${schema}.thoughtTag WHERE tagId = ? LIMIT 1`, [tagId]);

@@ -4,9 +4,7 @@ import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   SEARCH_MAX_LIMIT,
   SEARCH_PAGE_SIZE,
-  searchPastesQuery,
-  searchPostsQuery,
-  searchThoughtsQuery,
+  hybridSearchQuery,
 } from "../components/Search.queries.ts";
 import { SearchQueryBoundary } from "../components/SearchQueryBoundary.tsx";
 import { useSearchResults, type SearchResult } from "../components/SearchResults.ts";
@@ -26,8 +24,7 @@ export const Route = createFileRoute("/search")({
     ssr: ({ deps }) => {
       const search = typeof deps.search === "string" ? deps.search.trim() : "";
       if (!search) return [];
-      const args = { search, limit: SEARCH_PAGE_SIZE };
-      return [searchPostsQuery(args), searchThoughtsQuery(args), searchPastesQuery(args)];
+      return [hybridSearchQuery({ search, limit: SEARCH_PAGE_SIZE })];
     },
   }),
   head: () => ({
@@ -58,6 +55,7 @@ function ResultLink({ result }: { result: SearchResult }) {
       <div className="site-search-result-meta">
         {result.date ? <time>{result.date}</time> : null}
         {result.kind === "paste" ? <span>{result.language}</span> : null}
+        {result.matchMode === "semantic" ? <span className="site-search-mode">semantic</span> : null}
       </div>
     </>
   );
@@ -101,9 +99,9 @@ function SearchPage() {
   return (
     <section className="site-search-page">
       <header>
-        <p className="site-search-kicker">live index</p>
+        <p className="site-search-kicker">hybrid index</p>
         <h1>Find anything.</h1>
-        <p>Posts, thoughts, and shared pastes—searched together locally in SQLite.</p>
+        <p>Posts, thoughts, and shared pastes—full-text BM25 and semantic vector search in SQLite.</p>
       </header>
 
       <div className="site-search-box">
@@ -143,14 +141,14 @@ function ActiveSearchPageResults({
   limit: number;
   onLoadMore: () => void;
 }) {
-  const { results, complete, hasMore } = useSearchResults(query, limit);
+  const { results, complete, semanticActive, hasMore } = useSearchResults(query, limit);
 
   return (
     <>
       <div className="site-search-status" aria-live="polite">
         {!complete
           ? "Searching…"
-          : `${results.length}${hasMore ? "+" : ""} match${results.length === 1 ? "" : "es"}`}
+          : `${results.length}${hasMore ? "+" : ""} match${results.length === 1 ? "" : "es"}${semanticActive ? " · hybrid" : ""}`}
       </div>
 
       {results.length === 0 && complete ? (

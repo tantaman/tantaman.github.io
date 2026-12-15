@@ -48,7 +48,7 @@ async function handleMessage(msg: WorkerRequest): Promise<unknown> {
         db = null;
       }
       const safeUser = msg.userKey.replace(/[^a-zA-Z0-9_-]/g, "_") || "anonymous";
-      const localPath = `/explore-${safeUser}.db`;
+      const localPath = `/explore-v6-${safeUser}.db`;
       const [wasmModule, vfs] = await Promise.all([
         loadWasmModule(msg.origin),
         createBrowserLocalVfs(localPath),
@@ -66,7 +66,18 @@ async function handleMessage(msg: WorkerRequest): Promise<unknown> {
       if (msg.admin) {
         await instance.attach("s3://private", "priv");
       }
-      await instance.attach(localPath, "local_explore");
+      try {
+        await instance.attach(localPath, "local_explore");
+      } catch {
+        // Recover cleanly if a local OPFS/IDB file was written by an incompatible format version.
+        const fd = vfs.open(localPath, false);
+        if (fd >= 0) {
+          vfs.truncate(fd, 0n);
+          vfs.sync(fd);
+          vfs.close(fd);
+        }
+        await instance.attach(localPath, "local_explore");
+      }
       await instance.execScript(exploreSchemaSql);
       db = instance;
       return { admin: msg.admin, ready: true };

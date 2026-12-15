@@ -23,6 +23,8 @@ const SERVER_ENV = [
   "AUTH_DB_PATH",
   "MAPBOX_TOKEN",
   "TMDB_API_KEY",
+  "CLOUDFLARE_ACCOUNT_ID",
+  "CLOUDFLARE_API_TOKEN",
 ];
 
 const serverWasmTarget = CF

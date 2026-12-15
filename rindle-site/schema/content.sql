@@ -440,12 +440,16 @@ CREATE TABLE IF NOT EXISTS pasteComment (
   anchorStart INTEGER
 );
 
-CREATE TABLE IF NOT EXISTS searchToken (
+CREATE TABLE IF NOT EXISTS searchDocument (
   id TEXT NOT NULL PRIMARY KEY,
-  token TEXT NOT NULL,
   itemKind TEXT NOT NULL,
   itemId TEXT NOT NULL,
-  rank REAL NOT NULL DEFAULT 0
+  title TEXT NOT NULL DEFAULT '',
+  meta TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  rank REAL NOT NULL DEFAULT 0,
+  contentRevision TEXT NOT NULL DEFAULT '',
+  embedding BLOB
 );
 
 -- Indexes
@@ -567,5 +571,9 @@ CREATE INDEX IF NOT EXISTS thought_tag_by_tag ON thoughtTag (tagId, thoughtId, i
 CREATE INDEX IF NOT EXISTS thought_tag_by_thought ON thoughtTag (thoughtId, position, id);
 CREATE UNIQUE INDEX IF NOT EXISTS thought_tag_unique ON thoughtTag (thoughtId, tagId);
 
-CREATE INDEX IF NOT EXISTS search_token_lookup ON searchToken (itemKind, token, itemId);
-CREATE INDEX IF NOT EXISTS search_token_by_item ON searchToken (itemKind, itemId);
+CREATE INDEX IF NOT EXISTS search_doc_fts ON searchDocument
+  USING fts(title, meta, body)
+  WITH (tokenizer = 'porter', weights = '4.0, 2.0, 1.0');
+CREATE INDEX IF NOT EXISTS search_doc_vec ON searchDocument
+  USING vec_ivf(embedding)
+  WITH (dims = 768, metric = 'cosine', quant = 'f16', lists = 16, nprobe = 6);

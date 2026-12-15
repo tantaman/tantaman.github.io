@@ -1,8 +1,7 @@
-// Shared SQL query helpers for dual-DB (`main` + optional `priv`) indexed window merges,
-// batched foreign-key hydration, and `searchToken` B+Tree prefix search.
+// Shared SQL query helpers for dual-DB (`main` + optional `priv`) indexed window merges
+// and batched foreign-key hydration.
 
 import type { SqlRunner, SqlValue } from "./types.ts";
-import { prefixUpperBound, type SearchItemKind } from "../../shared/search-tokens.ts";
 
 export type DbSchema = "main" | "priv";
 
@@ -232,86 +231,6 @@ export function cmpAscId<T extends { id: string }>(getNum: (row: T) => number): 
     if (diff !== 0) return diff;
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   };
-}
-
-/**
- * Extract searchable lowercase word prefixes from user search needles for B+Tree `searchToken` lookup.
- * Returns `null` when any needle cannot be narrowed by word tokens (e.g. single char or punctuation-only).
- */
-export function searchPrefixesForNeedles(needles: readonly string[]): string[] | null {
-  const prefixes: string[] = [];
-  const seen = new Set<string>();
-  for (const needle of needles) {
-    const matches = needle.toLowerCase().match(/[a-z0-9]{2,}/g);
-    if (!matches || matches.length === 0) return null;
-    for (const m of matches) {
-      if (m.length > 32) continue;
-      if (/^\d+$/.test(m)) continue;
-      if (!seen.has(m)) {
-        seen.add(m);
-        prefixes.push(m);
-      }
-    }
-  }
-  return prefixes.length > 0 ? prefixes : null;
-}
-
-/**
- * Use the B+Tree index `search_token_lookup(itemKind, token, rank DESC, itemId ASC)` to find
- * candidate `itemId`s matching every prefix token, ordered by descending rank.
- */
-export async function findSearchTokenCandidates(
-  runner: SqlRunner,
-  itemKind: SearchItemKind,
-  prefixes: readonly string[],
-  includePriv: boolean,
-  perTokenCap = 600,
-): Promise<string[]> {
-  const schemas = schemasFor(runner, includePriv);
-  let candidateRank: Map<string, number> | null = null;
-
-  for (const prefix of prefixes) {
-    const upper = prefixUpperBound(prefix);
-    const hits = new Map<string, number>();
-    for (const schema of schemas) {
-      const rows = await runner.query<{ itemId: string; rank: number }>(
-        `SELECT itemId, rank
-         FROM ${schema}.searchToken
-         WHERE itemKind = ? AND token >= ? AND token < ?
-         LIMIT ?`,
-        [itemKind, prefix, upper, perTokenCap],
-      );
-      for (const r of rows) {
-        const prev = hits.get(r.itemId);
-        const rank = Number(r.rank);
-        if (prev === undefined || rank > prev) hits.set(r.itemId, rank);
-      }
-    }
-    if (hits.size === 0) return [];
-    if (candidateRank === null) {
-      candidateRank = hits;
-    } else {
-      const next = new Map<string, number>();
-      for (const [id, rank] of candidateRank) {
-        if (hits.has(id)) next.set(id, Math.max(rank, hits.get(id)!));
-      }
-      candidateRank = next;
-      if (candidateRank.size === 0) return [];
-    }
-  }
-
-  if (!candidateRank) return [];
-  return [...candidateRank.entries()]
-    .sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
-    .map(([id]) => id);
-}
-
-export function matchesAllNeedles(needles: readonly string[], ...fields: Array<string | null | undefined>): boolean {
-  const haystack = fields.filter((f): f is string => typeof f === "string" && f.length > 0).join("\n").toLowerCase();
-  for (const n of needles) {
-    if (!haystack.includes(n.toLowerCase())) return false;
-  }
-  return true;
 }
 
 export function likeEscapePattern(term: string): string {

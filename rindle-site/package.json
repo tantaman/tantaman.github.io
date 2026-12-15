@@ -29,8 +29,12 @@
     "auth:migrate:remote": "wrangler d1 migrations apply rindle-site-auth --remote",
     "migrate:mvcc": "node scripts/migrate-local-to-mvcc.ts",
     "migrate:mvcc:upload": "node scripts/migrate-local-to-mvcc.ts --upload",
+    "migrate:v5-to-v6": "node scripts/migrate-v5-to-v6.ts",
+    "migrate:v5-to-v6:r2": "node scripts/migrate-v5-to-v6.ts --from-r2",
+    "migrate:v5-to-v6:r2:upload": "node scripts/migrate-v5-to-v6.ts --from-r2 --upload",
+    "backfill:embeddings": "node scripts/backfill-embeddings.ts",
     "sync:wasm": "node scripts/sync-wasm.mjs --pin",
-    "test": "node --test shared/thought-attachments.test.ts server/mvcc-migration.integration.test.ts server/paste-attachments.integration.test.ts",
+    "test": "node --test shared/thought-attachments.test.ts shared/search-docs.test.ts server/mvcc-migration.integration.test.ts server/paste-attachments.integration.test.ts",
     "typecheck": "tsr generate && tsc --noEmit"
   },
   "dependencies": {

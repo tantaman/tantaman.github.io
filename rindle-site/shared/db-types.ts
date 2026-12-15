@@ -388,6 +388,18 @@ export interface PasteComment {
   anchorStart: number | null;
 }
 
+export interface SearchDocumentRow {
+  id: string;
+  itemKind: "post" | "thought" | "paste";
+  itemId: string;
+  title: string;
+  meta: string;
+  body: string;
+  rank: number;
+  contentRevision: string;
+  embedding: Uint8Array | null;
+}
+
 export type Author = AuthorRow;
 
 // Browser-local OPFS Explore tables

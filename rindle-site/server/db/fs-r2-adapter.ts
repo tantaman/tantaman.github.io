@@ -7,6 +7,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { hex16, type HeadFetchResult, type ObjectStoreAdapter } from "../../src/db/mvcc-driver.ts";
+import { MVCC_STORAGE_PREFIX, normalizeStoragePrefix, prefixObjectKey } from "./storage-prefix.ts";
 
 function scopeDir(rootDir: string, uri: string): string {
   const scope = uri.includes("private") ? "private" : "public";
@@ -25,15 +26,17 @@ function normEtag(etag: string): string {
 
 export class FsR2Adapter implements ObjectStoreAdapter {
   readonly rootDir: string;
+  readonly prefix: string;
 
-  constructor(rootDir = path.join(process.cwd(), ".mvcc-r2")) {
+  constructor(rootDir = path.join(process.cwd(), ".mvcc-r2"), prefix = MVCC_STORAGE_PREFIX) {
     this.rootDir = rootDir;
+    this.prefix = normalizeStoragePrefix(prefix);
   }
 
   private resolveKey(uri: string, relKey: string): string {
     const clean = relKey.replace(/^\/+/, "");
     if (clean.includes("..")) throw new Error(`Invalid object key: ${relKey}`);
-    return path.join(scopeDir(this.rootDir, uri), clean);
+    return path.join(scopeDir(this.rootDir, uri), prefixObjectKey(this.prefix, clean));
   }
 
   async getHead(uri: string, relKey: string, inmEtag?: string): Promise<HeadFetchResult> {

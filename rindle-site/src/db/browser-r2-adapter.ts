@@ -5,8 +5,18 @@
 
 import { hex16, type HeadFetchResult, type ObjectStoreAdapter } from "./mvcc-driver.ts";
 
-const PUBLIC_CACHE_NAME = "tantaman-mvcc-pub-seg-v1";
-const PRIVATE_CACHE_NAME = "tantaman-mvcc-priv-seg-v1";
+const PUBLIC_CACHE_NAME = "tantaman-mvcc-pub-seg-v2";
+const PRIVATE_CACHE_NAME = "tantaman-mvcc-priv-seg-v2";
+const LEGACY_CACHE_NAMES = ["tantaman-mvcc-pub-seg-v1", "tantaman-mvcc-priv-seg-v1"] as const;
+let legacyCachesCleaned = false;
+
+function cleanupLegacyCaches(): void {
+  if (legacyCachesCleaned || typeof caches === "undefined") return;
+  legacyCachesCleaned = true;
+  for (const name of LEGACY_CACHE_NAMES) {
+    void caches.delete(name).catch(() => false);
+  }
+}
 
 function parseDbScope(uri: string): "public" | "private" {
   return uri.includes("private") ? "private" : "public";
@@ -32,6 +42,7 @@ export class BrowserR2Adapter implements ObjectStoreAdapter {
 
   private getCache(scope: "public" | "private"): Promise<Cache | null> {
     if (typeof caches === "undefined") return Promise.resolve(null);
+    cleanupLegacyCaches();
     if (scope === "public") {
       if (!this.pubCachePromise) {
         this.pubCachePromise = caches.open(PUBLIC_CACHE_NAME).catch(() => null);

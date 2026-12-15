@@ -8,6 +8,7 @@
 
 import { resolveSessionIdentity } from "../session.ts";
 import { loadDbBuckets, localDbRootDir } from "./server-db.ts";
+import { MVCC_FORMAT_VERSION, MVCC_STORAGE_PREFIX, prefixObjectKey } from "./storage-prefix.ts";
 
 const SEG_KEY_RE = /^seg\/[0-9a-f]{16}\.cow$/;
 
@@ -117,12 +118,13 @@ async function serveFromR2Bucket(
   isHeadObj: boolean,
   cacheControl: string,
 ): Promise<Response> {
+  const r2Key = prefixObjectKey(MVCC_STORAGE_PREFIX, key);
   // Fast path 1: `GET /api/db/{public,private}/meta/head` in ONE R2 round-trip via conditional get.
   if (isHeadObj && request.method === "GET") {
     const inm = request.headers.get("If-None-Match");
     const cleanInm = inm ? stripQuotes(inm) : "";
     const obj = await bucket.get(
-      key,
+      r2Key,
       cleanInm ? { onlyIf: { etagDoesNotMatch: cleanInm } } : undefined,
     );
     if (!obj) return textError(404, "Not found");
@@ -161,7 +163,7 @@ async function serveFromR2Bucket(
       const endReq = closed.offset + closed.length - 1;
       const edgeCache = scope === "public" ? getEdgeCache() : null;
       const cacheReq = edgeCache
-        ? new Request(`${new URL(request.url).origin}/api/db/public/${key}?r=${closed.offset}-${endReq}`, {
+        ? new Request(`${new URL(request.url).origin}/api/db/public/${key}?v=${MVCC_FORMAT_VERSION}&r=${closed.offset}-${endReq}`, {
             method: "GET",
           })
         : null;
@@ -193,7 +195,7 @@ async function serveFromR2Bucket(
         }
       }
 
-      const obj = await bucket.get(key, { range: { offset: closed.offset, length: closed.length } });
+      const obj = await bucket.get(r2Key, { range: { offset: closed.offset, length: closed.length } });
       if (!obj) return textError(404, "Not found");
       if (closed.offset >= obj.size) {
         await obj.body.cancel().catch(() => {});
@@ -246,7 +248,7 @@ async function serveFromR2Bucket(
   }
 
   // Fallback for HEAD, full-file GET, or open-ended `bytes=N-` ranges.
-  const headObj = await bucket.head(key);
+  const headObj = await bucket.head(r2Key);
   if (!headObj) return textError(404, "Not found");
 
   const etag = normalizeEtag(headObj.httpEtag || headObj.etag);
@@ -285,7 +287,7 @@ async function serveFromR2Bucket(
     return new Response(null, { status: 200, headers });
   }
 
-  const obj = await bucket.get(key, range ? { range } : undefined);
+  const obj = await bucket.get(r2Key, range ? { range } : undefined);
   if (!obj) return textError(404, "Not found");
 
   if (range) {
@@ -315,7 +317,7 @@ async function serveFromLocalFs(
     import(/* @vite-ignore */ cryptoSpec),
   ])) as [typeof import("node:fs/promises"), typeof import("node:path"), typeof import("node:crypto")];
 
-  const filePath = path.join(localDbRootDir(), scope, relKey);
+  const filePath = path.join(localDbRootDir(), scope, prefixObjectKey(MVCC_STORAGE_PREFIX, relKey));
   let stat: Awaited<ReturnType<typeof fs.stat>>;
   try {
     stat = await fs.stat(filePath);

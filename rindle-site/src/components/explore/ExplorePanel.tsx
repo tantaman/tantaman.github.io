@@ -1,40 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 
 import type { ExploreNodeRow, ExploreSessionRow } from "../../schema.local.ts";
-import { useSqlQuery } from "../../db/react.tsx";
-import { formatDate } from "../../lib/format.ts";
-import { pasteDate } from "../../lib/paste.ts";
-import { formatThoughtTime, thoughtEpochMs } from "../../lib/thoughts.ts";
-import {
-  searchPastesQuery,
-  searchPostsQuery,
-  searchThoughtsQuery,
-} from "../Search.queries.ts";
+import { useSearchResults } from "../SearchResults.ts";
 import type { ExploreExpansionKind, ExploreItem } from "./types.ts";
 
-const SEARCH_LIMIT = 12;
-
-function plainText(value: string): string {
-  return value
-    .replace(/<[^>]*>/gu, " ")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
-    .replace(/[`#>*_~|]+/gu, " ")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
-
-function truncate(value: string, max: number): string {
-  const clean = plainText(value);
-  return clean.length > max ? `${clean.slice(0, max - 1).trim()}…` : clean;
-}
-
-function searchScore(item: ExploreItem, query: string): number {
-  const needle = query.trim().toLocaleLowerCase();
-  const title = item.title.toLocaleLowerCase();
-  const preview = item.preview.toLocaleLowerCase();
-  return title === needle ? 100 : title.startsWith(needle) ? 50 : title.includes(needle) ? 25 : preview.includes(needle) ? 10 : 0;
-}
+const SEARCH_LIMIT = 24;
 
 export function ExplorePanel({
   sessions,
@@ -87,50 +57,20 @@ export function ExplorePanel({
   }, [query]);
   useEffect(() => setTitle(activeSession?.title ?? ""), [activeSession?.id, activeSession?.title]);
 
-  const args = { search: debouncedQuery, limit: SEARCH_LIMIT };
-  const [posts, postState] = useSqlQuery(searchPostsQuery, args);
-  const [thoughts, thoughtState] = useSqlQuery(searchThoughtsQuery, args);
-  const [pastes, pasteState] = useSqlQuery(searchPastesQuery, args);
+  const { results: rawResults, complete: searchComplete } = useSearchResults(debouncedQuery, SEARCH_LIMIT);
   const results = useMemo<ExploreItem[]>(() => {
     if (!debouncedQuery) return [];
-    const items: ExploreItem[] = [
-      ...posts.slice(0, SEARCH_LIMIT).map((row) => ({
-        kind: "post" as const,
-        id: row.id,
-        title: row.title,
-        preview: truncate(row.description || row.body, 150),
-        timestamp: row.publishedAt,
-        date: formatDate(row.date),
-        color: row.color,
-      })),
-      ...thoughts.slice(0, SEARCH_LIMIT).map((row) => {
-        const text = truncate(row.body, 150);
-        return {
-          kind: "thought" as const,
-          id: row.id,
-          title: truncate(row.body, 76) || "Untitled thought",
-          preview: text,
-          timestamp: thoughtEpochMs(row.createdAt),
-          date: formatThoughtTime(row.createdAt),
-          color: row.color,
-        };
-      }),
-      ...pastes.slice(0, SEARCH_LIMIT).map((row) => ({
-        kind: "paste" as const,
-        id: row.id,
-        title: row.title?.trim() || truncate(row.body, 76) || "Untitled paste",
-        preview: truncate(row.excerpt || row.body, 150),
-        timestamp: row.createdAt,
-        date: pasteDate(row.sharedAt ?? row.createdAt),
-        color: null,
-        meta: row.language,
-      })),
-    ];
-    return items
-      .sort((a, b) => searchScore(b, debouncedQuery) - searchScore(a, debouncedQuery) || b.timestamp - a.timestamp)
-      .slice(0, 24);
-  }, [debouncedQuery, pastes, posts, thoughts]);
-  const searchComplete = postState.status === "complete" && thoughtState.status === "complete" && pasteState.status === "complete";
+    return rawResults.map((row) => ({
+      kind: row.kind,
+      id: row.id,
+      title: row.title,
+      preview: row.preview,
+      timestamp: row.timestamp,
+      date: row.date,
+      color: row.color,
+      ...(row.kind === "paste" ? { meta: row.language } : {}),
+    }));
+  }, [debouncedQuery, rawResults]);
 
   const modes: Array<{ kind: ExploreExpansionKind; label: string; hint: string }> = [
     { kind: "mixed", label: "Mixed fan", hint: "A diversified set from every available relation" },

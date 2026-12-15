@@ -1,20 +1,28 @@
 #!/usr/bin/env node
-// Migrate `local-copy.db` (strictly read-only!) into two `sqlite-mvcc` R2 object stores:
-//   - `.mvcc-r2/public/`  (public content: posts, public thoughts/tasks/projects/framings, shared pastes)
-//   - `.mvcc-r2/private/` (private thoughts/tasks/projects/framings, unlisted pastes, paste revisions, clusters)
+// Migrate `local-copy.db` (strictly read-only!) into Format v6 `sqlite-mvcc` R2 object stores
+// under the `v6/` key prefix with native FTS/BM25 (`search_doc_fts`) and IVF vector (`search_doc_vec`):
+//   - `.mvcc-r2/public/v6/`  (public content: posts, public thoughts/tasks/projects/framings, shared pastes)
+//   - `.mvcc-r2/private/v6/` (private thoughts/tasks/projects/framings, unlisted pastes, paste revisions, clusters)
 //
 // Usage:
-//   node scripts/migrate-local-to-mvcc.ts [--source local-copy.db] [--out .mvcc-r2] [--upload]
+//   node scripts/migrate-local-to-mvcc.ts [--source local-copy.db] [--out .mvcc-r2] [--no-embed] [--upload]
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 
 import { FsR2Adapter } from "../server/db/fs-r2-adapter.ts";
-import { MvccDatabase, type SqlValue } from "../src/db/mvcc-driver.ts";
-import { extractSearchTokens, searchTokenId, type SearchItemKind } from "../shared/search-tokens.ts";
+import { MVCC_STORAGE_PREFIX } from "../server/db/storage-prefix.ts";
+import {
+  buildPasteSearchDoc,
+  buildPostSearchDoc,
+  buildThoughtSearchDoc,
+  type SearchDocumentInput,
+} from "../shared/search-docs.ts";
+import { MvccDatabase, splitSqlStatements, type SqlValue } from "../src/db/mvcc-driver.ts";
+import { computeSearchEmbeddings } from "./lib/backfill-embeddings.ts";
+import { dirSizeBytes, swapPrefixedStore, uploadPrefixedToR2 } from "./lib/mvcc-migrate-utils.ts";
 
 const args = process.argv.slice(2);
 function argValue(flag: string, fallback: string): string {
@@ -24,6 +32,7 @@ function argValue(flag: string, fallback: string): string {
 const sourcePath = path.resolve(argValue("--source", "local-copy.db"));
 const outDir = path.resolve(argValue("--out", ".mvcc-r2"));
 const shouldUpload = args.includes("--upload");
+const skipEmbed = args.includes("--no-embed");
 const publicBucketName = argValue("--public-bucket", "tantaman-db-public");
 const privateBucketName = argValue("--private-bucket", "tantaman-db-private");
 
@@ -56,41 +65,28 @@ async function insertRowsInTx(
   }
 }
 
-function dirSizeBytes(dir: string): { files: number; bytes: number } {
-  let files = 0;
-  let bytes = 0;
-  if (!fs.existsSync(dir)) return { files, bytes };
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      const sub = dirSizeBytes(full);
-      files += sub.files;
-      bytes += sub.bytes;
-    } else if (entry.isFile()) {
-      files++;
-      bytes += fs.statSync(full).size;
-    }
-  }
-  return { files, bytes };
-}
-
-function listFilesRecursive(dir: string, prefix = ""): string[] {
-  const out: string[] = [];
-  if (!fs.existsSync(dir)) return out;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...listFilesRecursive(full, rel));
-    else if (entry.isFile()) out.push(rel);
-  }
-  return out;
+function searchDocsToRows(
+  docs: readonly SearchDocumentInput[],
+  embeddings: ReadonlyMap<string, Uint8Array>,
+): RowObj[] {
+  return docs.map((d) => ({
+    id: d.id,
+    itemKind: d.itemKind,
+    itemId: d.itemId,
+    title: d.title,
+    meta: d.meta,
+    body: d.body,
+    rank: d.rank,
+    contentRevision: d.contentRevision,
+    embedding: embeddings.get(d.id) ?? null,
+  }));
 }
 
 async function main() {
   console.log(`Reading source snapshot (read-only): ${sourcePath}`);
   const src = new Database(sourcePath, { readonly: true, fileMustExist: true });
 
-  // 1. Read all source tables into memory (total dataset is ~14 MB).
+  // 1. Read all source tables into memory.
   const authors = readTable(src, "author");
   const posts = readTable(src, "post");
   const postAuthors = readTable(src, "postAuthor");
@@ -190,8 +186,6 @@ async function main() {
   const [pubPasteAtt, privPasteAtt] = splitBy(pasteAttachments, (r) => pubPasteIds.has(String(r.pasteId)));
   const [pubPasteCom, privPasteCom] = splitBy(pasteComments, (r) => pubPasteIds.has(String(r.pasteId)));
 
-  // Shared normalized entity tables: place in `public` iff referenced by a public link or public framing node;
-  // place in `private` iff referenced by a private link/node (or unreferenced so no data is lost).
   const pubTagRefIds = new Set(pubThoughtTag.map((r) => String(r.tagId)));
   const privTagRefIds = new Set(privThoughtTag.map((r) => String(r.tagId)));
   const pubTags = tags.filter((r) => pubTagRefIds.has(String(r.id)));
@@ -235,68 +229,83 @@ async function main() {
   const pubPasteFiles = pasteFiles.filter((r) => pubPasteFileKeys.has(String(r.id)) && r.state === "active");
   const privPasteFiles = pasteFiles.filter((r) => privPasteFileKeys.has(String(r.id)) || !pubPasteFileKeys.has(String(r.id)) || r.state !== "active");
 
-  // Build searchToken rows for public and private DBs
-  function buildSearchTokens(
-    items: ReadonlyArray<{ kind: SearchItemKind; id: string; texts: Array<string | null | undefined>; rank: number }>,
-  ): RowObj[] {
-    const out: RowObj[] = [];
-    for (const item of items) {
-      const tokens = extractSearchTokens(...item.texts);
-      for (const token of tokens) {
-        out.push({
-          id: searchTokenId(item.kind, item.id, token),
-          token,
-          itemKind: item.kind,
-          itemId: item.id,
-          rank: item.rank,
-        });
-      }
-    }
-    return out;
-  }
+  // Build `searchDocument` inputs for public & private DBs
+  const pubSearchDocs: SearchDocumentInput[] = [
+    ...posts.map((p) =>
+      buildPostSearchDoc({
+        id: String(p.id),
+        title: String(p.title ?? ""),
+        description: p.description != null ? String(p.description) : "",
+        thesis: p.thesis != null ? String(p.thesis) : null,
+        tags: p.tags != null ? String(p.tags) : "[]",
+        concern: p.concern != null ? String(p.concern) : "[]",
+        body: String(p.body ?? ""),
+        publishedAt: Number(p.publishedAt ?? 0),
+        contentRevision: p.contentRevision != null ? String(p.contentRevision) : "",
+      }),
+    ),
+    ...pubThoughts.map((t) =>
+      buildThoughtSearchDoc({
+        id: String(t.id),
+        body: String(t.body ?? ""),
+        createdAt: Number(t.createdAt ?? 0),
+        contentRevision: t.contentRevision != null ? String(t.contentRevision) : "",
+      }),
+    ),
+    ...pubPastes.map((p) =>
+      buildPasteSearchDoc({
+        id: String(p.id),
+        title: p.title != null ? String(p.title) : null,
+        excerpt: p.excerpt != null ? String(p.excerpt) : "",
+        language: p.language != null ? String(p.language) : "",
+        body: String(p.body ?? ""),
+        shared: Number(p.shared ?? 0),
+        sharedAt: p.sharedAt != null ? Number(p.sharedAt) : null,
+        createdAt: Number(p.createdAt ?? 0),
+        updatedAt: p.updatedAt != null ? Number(p.updatedAt) : null,
+        contentRevision: p.contentRevision != null ? String(p.contentRevision) : "",
+      }),
+    ),
+  ];
 
-  const pubSearchTokens = buildSearchTokens([
-    ...posts.map((p) => ({
-      kind: "post" as const,
-      id: String(p.id),
-      texts: [String(p.title ?? ""), String(p.description ?? ""), String(p.body ?? ""), String(p.tags ?? ""), String(p.concern ?? "")],
-      rank: Number(p.publishedAt ?? 0),
-    })),
-    ...pubThoughts.map((t) => ({
-      kind: "thought" as const,
-      id: String(t.id),
-      texts: [String(t.body ?? "")],
-      rank: Number(t.createdAt ?? 0),
-    })),
-    ...pubPastes.map((p) => ({
-      kind: "paste" as const,
-      id: String(p.id),
-      texts: [String(p.title ?? ""), String(p.body ?? ""), String(p.excerpt ?? ""), String(p.language ?? "")],
-      rank: Number(p.sharedAt ?? p.createdAt ?? 0),
-    })),
-  ]);
+  const privSearchDocs: SearchDocumentInput[] = [
+    ...privThoughts.map((t) =>
+      buildThoughtSearchDoc({
+        id: String(t.id),
+        body: String(t.body ?? ""),
+        createdAt: Number(t.createdAt ?? 0),
+        contentRevision: t.contentRevision != null ? String(t.contentRevision) : "",
+      }),
+    ),
+    ...privPastes.map((p) =>
+      buildPasteSearchDoc({
+        id: String(p.id),
+        title: p.title != null ? String(p.title) : null,
+        excerpt: p.excerpt != null ? String(p.excerpt) : "",
+        language: p.language != null ? String(p.language) : "",
+        body: String(p.body ?? ""),
+        shared: Number(p.shared ?? 0),
+        sharedAt: p.sharedAt != null ? Number(p.sharedAt) : null,
+        createdAt: Number(p.createdAt ?? 0),
+        updatedAt: p.updatedAt != null ? Number(p.updatedAt) : null,
+        contentRevision: p.contentRevision != null ? String(p.contentRevision) : "",
+      }),
+    ),
+  ];
 
-  const privSearchTokens = buildSearchTokens([
-    ...privThoughts.map((t) => ({
-      kind: "thought" as const,
-      id: String(t.id),
-      texts: [String(t.body ?? "")],
-      rank: Number(t.createdAt ?? 0),
-    })),
-    ...privPastes.map((p) => ({
-      kind: "paste" as const,
-      id: String(p.id),
-      texts: [String(p.title ?? ""), String(p.body ?? ""), String(p.excerpt ?? ""), String(p.language ?? "")],
-      rank: Number(p.createdAt ?? 0),
-    })),
-  ]);
+  console.log("Resolving semantic search embeddings...");
+  const allEmbeddings = await computeSearchEmbeddings([...pubSearchDocs, ...privSearchDocs], { skipEmbed });
+  const pubSearchRows = searchDocsToRows(pubSearchDocs, allEmbeddings);
+  const privSearchRows = searchDocsToRows(privSearchDocs, allEmbeddings);
+  const pubEmbeddedCount = pubSearchRows.filter((r) => r.embedding !== null).length;
+  const privEmbeddedCount = privSearchRows.filter((r) => r.embedding !== null).length;
 
-  // 3. Stage into a fresh temp directory and populate BOTH `public` and `private` via sqlite-mvcc!
+  // 3. Stage into a fresh temp directory and populate BOTH `public` and `private` in Format v6!
   const tmpDir = `${outDir}.staging.${process.pid}`;
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.mkdirSync(tmpDir, { recursive: true });
 
-  const adapter = new FsR2Adapter(tmpDir);
+  const adapter = new FsR2Adapter(tmpDir, MVCC_STORAGE_PREFIX);
   const db = new MvccDatabase({
     wasmModule,
     adapter,
@@ -306,18 +315,14 @@ async function main() {
   });
 
   try {
-    console.log("Initializing public and private sqlite-mvcc databases...");
-    const ddlStmts = schemaSql
-      .split(";")
-      .map((s) => s.replace(/--[^\n]*/g, "").trim())
-      .filter(Boolean);
+    console.log(`Initializing public and private Format v6 sqlite-mvcc databases (prefix "${MVCC_STORAGE_PREFIX}")...`);
+    const ddlStmts = splitSqlStatements(schemaSql);
 
     await db.open("s3://public");
     await db.withWriteTransaction(async (tx) => {
       for (const stmt of ddlStmts) await tx.exec(stmt);
     });
 
-    // Initialize private schema on its own open first so `CREATE TABLE/INDEX` targets `main` cleanly.
     const privInit = new MvccDatabase({
       wasmModule,
       adapter,
@@ -345,7 +350,6 @@ async function main() {
     ];
     const pasteBodyCols = ["id", "body"];
 
-    console.log("Writing PUBLIC database (single bulk transaction)...");
     const thoughtCols = ["id", "authorId", "body", "bodyHash", "createdAt", "updatedAt", "version", "parentId", "color", "private", "contentRevision", "colorRevision", "colorProjectionVersion", "colorStatus"];
     const thoughtHistCols = ["id", "thoughtId", "version", "body", "bodyHash", "writtenAt", "replacedAt"];
     const thoughtAttCols = ["id", "thoughtId", "storageKey", "mediaType", "fileName", "createdAt", "position"];
@@ -378,8 +382,9 @@ async function main() {
     const pasteComCols = ["id", "pasteId", "authorId", "authorName", "parentId", "body", "createdAt", "deletedAt", "anchorQuote", "anchorPrefix", "anchorSuffix", "anchorStart"];
     const clusterCols = ["id", "label", "size", "projectionVersion", "createdAt", "updatedAt"];
     const clusterMemCols = ["id", "itemKind", "itemId", "clusterId", "rank", "distance", "title", "preview", "projectionVersion"];
-    const searchCols = ["id", "token", "itemKind", "itemId", "rank"];
+    const searchDocCols = ["id", "itemKind", "itemId", "title", "meta", "body", "rank", "contentRevision", "embedding"];
 
+    console.log("Writing PUBLIC database (single bulk transaction)...");
     await db.withWriteTransaction(async (tx) => {
       await insertRowsInTx(tx, "main", "author", ["id", "displayName", "glyph", "color"], authors);
       await insertRowsInTx(tx, "main", "post", postMetaCols, posts);
@@ -419,7 +424,7 @@ async function main() {
       await insertRowsInTx(tx, "main", "pasteAttachment", pasteAttCols, pubPasteAtt);
       await insertRowsInTx(tx, "main", "pasteFile", pasteFileCols, pubPasteFiles);
       await insertRowsInTx(tx, "main", "pasteComment", pasteComCols, pubPasteCom);
-      await insertRowsInTx(tx, "main", "searchToken", searchCols, pubSearchTokens);
+      await insertRowsInTx(tx, "main", "searchDocument", searchDocCols, pubSearchRows);
     });
 
     console.log("Writing PRIVATE database (single bulk transaction)...");
@@ -458,21 +463,27 @@ async function main() {
       await insertRowsInTx(tx, "priv", "pasteFile", pasteFileCols, privPasteFiles);
       await insertRowsInTx(tx, "priv", "pasteRevision", pasteRevCols, pasteRevisions);
       await insertRowsInTx(tx, "priv", "pasteComment", pasteComCols, privPasteCom);
-      await insertRowsInTx(tx, "priv", "searchToken", searchCols, privSearchTokens);
+      await insertRowsInTx(tx, "priv", "searchDocument", searchDocCols, privSearchRows);
     });
 
-    console.log("Garbage-collecting obsolete DDL segments...");
+    console.log("Optimizing Block-Max WAND FTS & compacting IVF vector indexes...");
+    await db.exec(`PRAGMA main.fts_optimize('search_doc_fts')`);
+    await db.exec(`PRAGMA priv.fts_optimize('search_doc_fts')`);
+    if (pubEmbeddedCount > 0) await db.exec(`PRAGMA main.vec_compact('search_doc_vec')`);
+    if (privEmbeddedCount > 0) await db.exec(`PRAGMA priv.vec_compact('search_doc_vec')`);
+
+    console.log("Garbage-collecting obsolete segments...");
     const pubDeleted = await db.gcObjects("main", false, 0n);
     const privDeleted = await db.gcObjects("priv", false, 0n);
     console.log(`  Obsolete segments deleted: public=${pubDeleted}, private=${privDeleted}`);
 
     db.close();
 
-    // 4. Cold verification pass: verify row parity + ZERO private leakage in `public`!
+    // 4. Cold verification pass: verify row parity, FTS/vector searchability, and ZERO private leakage!
     console.log("Running cold verification & privacy-leak checks...");
     const verify = new MvccDatabase({
       wasmModule,
-      adapter: new FsR2Adapter(tmpDir),
+      adapter: new FsR2Adapter(tmpDir, MVCC_STORAGE_PREFIX),
       allowRemoteWrites: false,
       maxCachedChunks: 512,
     });
@@ -504,60 +515,39 @@ async function main() {
     assert.equal(await count(`SELECT COUNT(*) AS n FROM priv.pasteRevision`), pasteRevisions.length);
     assert.equal(await count(`SELECT COUNT(*) AS n FROM priv.cluster`), clusters.length);
     assert.equal(await count(`SELECT COUNT(*) AS n FROM priv.clusterMembership`), clusterMemberships.length);
+    assert.equal(await count(`SELECT COUNT(*) AS n FROM main.searchDocument`), pubSearchRows.length);
+    assert.equal(await count(`SELECT COUNT(*) AS n FROM priv.searchDocument`), privSearchRows.length);
+
+    // Smoke-verify FTS index works cold
+    if (posts.length > 0) {
+      const ftsHits = await verify.query<{ id: string }>(
+        `SELECT id FROM main.searchDocument WHERE fts_match('main.search_doc_fts', 'the OR software OR power OR time', 5) LIMIT 5`,
+      );
+      assert.ok(ftsHits.length > 0, "Cold FTS search returned 0 hits on populated corpus!");
+    }
 
     verify.close();
 
-    // Swap staging dir into final outDir atomically
-    fs.rmSync(outDir, { recursive: true, force: true });
-    fs.renameSync(tmpDir, outDir);
+    // Swap staged `v6/` subdirs into final outDir atomically (preserves any legacy v5 files alongside).
+    swapPrefixedStore(tmpDir, outDir, MVCC_STORAGE_PREFIX);
 
-    const pubSize = dirSizeBytes(path.join(outDir, "public"));
-    const privSize = dirSizeBytes(path.join(outDir, "private"));
+    const pubSize = dirSizeBytes(path.join(outDir, "public", MVCC_STORAGE_PREFIX));
+    const privSize = dirSizeBytes(path.join(outDir, "private", MVCC_STORAGE_PREFIX));
     console.log("");
-    console.log("Migration & verification PASSED!");
-    console.log(`  Public DB  : ${posts.length} posts, ${pubThoughts.length} thoughts, ${pubPastes.length} shared pastes, ${pubFramings.length} framings, ${pubSearchTokens.length} searchTokens`);
-    console.log(`               ${pubSize.files} files, ${(pubSize.bytes / (1024 * 1024)).toFixed(2)} MiB in ${path.join(outDir, "public")}`);
-    console.log(`  Private DB : ${privThoughts.length} thoughts, ${privPastes.length} unlisted pastes, ${pasteRevisions.length} revisions, ${privFramings.length} framings, ${clusterMemberships.length} clusterMemberships, ${privSearchTokens.length} searchTokens`);
-    console.log(`               ${privSize.files} files, ${(privSize.bytes / (1024 * 1024)).toFixed(2)} MiB in ${path.join(outDir, "private")}`);
+    console.log("Format v6 migration & verification PASSED!");
+    console.log(
+      `  Public DB  : ${posts.length} posts, ${pubThoughts.length} thoughts, ${pubPastes.length} shared pastes, ` +
+        `${pubFramings.length} framings, ${pubSearchRows.length} searchDocs (${pubEmbeddedCount} embedded)`,
+    );
+    console.log(`               ${pubSize.files} files, ${(pubSize.bytes / (1024 * 1024)).toFixed(2)} MiB in ${path.join(outDir, "public", MVCC_STORAGE_PREFIX)}`);
+    console.log(
+      `  Private DB : ${privThoughts.length} thoughts, ${privPastes.length} unlisted pastes, ${pasteRevisions.length} revisions, ` +
+        `${privFramings.length} framings, ${clusterMemberships.length} clusterMemberships, ${privSearchRows.length} searchDocs (${privEmbeddedCount} embedded)`,
+    );
+    console.log(`               ${privSize.files} files, ${(privSize.bytes / (1024 * 1024)).toFixed(2)} MiB in ${path.join(outDir, "private", MVCC_STORAGE_PREFIX)}`);
 
     if (shouldUpload) {
-      for (const [scope, bucket] of [
-        ["public", publicBucketName],
-        ["private", privateBucketName],
-      ] as const) {
-        const scopeDir = path.join(outDir, scope);
-        const relFiles = listFilesRecursive(scopeDir).sort((a, b) => {
-          // Upload immutable segments BEFORE meta/head so readers never see a dangling head!
-          if (a === "meta/head") return 1;
-          if (b === "meta/head") return -1;
-          return a.localeCompare(b);
-        });
-        console.log(`\nUploading ${relFiles.length} objects to R2 bucket "${bucket}"...`);
-        for (const rel of relFiles) {
-          const full = path.join(scopeDir, rel);
-          const cacheControl = rel === "meta/head" ? "no-store" : "public, max-age=31536000, immutable";
-          execFileSync(
-            "pnpm",
-            [
-              "exec",
-              "wrangler",
-              "r2",
-              "object",
-              "put",
-              `${bucket}/${rel}`,
-              "--file",
-              full,
-              "--content-type",
-              "application/octet-stream",
-              "--cache-control",
-              cacheControl,
-              "--remote",
-            ],
-            { stdio: "inherit" },
-          );
-        }
-      }
-      console.log("\nR2 upload complete!");
+      uploadPrefixedToR2(outDir, publicBucketName, privateBucketName, MVCC_STORAGE_PREFIX);
     }
   } catch (err) {
     fs.rmSync(tmpDir, { recursive: true, force: true });
