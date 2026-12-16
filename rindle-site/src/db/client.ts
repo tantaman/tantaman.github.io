@@ -12,6 +12,7 @@
 import type { MutationArgsMap, MutationName } from "../../shared/mutation-schemas.ts";
 import type { QueryContext } from "../../shared/auth.ts";
 import { ensureDevelopmentSession } from "../auth-client.ts";
+import { clearSearchApiCache } from "../lib/search-api.ts";
 import type {
   BoundQuery,
   MutateResponsePayload,
@@ -294,6 +295,7 @@ export class BrowserDbClient {
         await this.call({ type: "applyRemoteHeads", heads: headsToApply });
         this.lastSyncAt = Date.now();
       }
+      clearSearchApiCache();
 
       if (payload.invalidatedTables && payload.invalidatedTables.length > 0) {
         this.invalidateTables(payload.invalidatedTables);

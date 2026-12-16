@@ -1,19 +1,29 @@
-// Shared client-side search hook for `/search`, `SearchPalette`, and `ExplorePanel`.
-// Runs instant local BM25 full-text search in `sqlite-mvcc` WASM first, then seamlessly blends
-// semantic IVF vector results (fused via Reciprocal Rank Fusion) once `/api/search/embed` returns
-// without ever blanking already-visible lexical matches.
+// Shared search hook for `/search`, `SearchPalette`, and `ExplorePanel`.
+// - On SSR / initial hydration: paints preloaded SSR results synchronously via `useSsrSeed`.
+// - In the browser: calls `POST /api/search` (1 tiny JSON request on the warm Worker isolate,
+//   ZERO `.cow` page fetches in the browser) for unified BM25 + IVF semantic hybrid search.
+// - Offline fallback: if `/api/search` is unreachable, falls back automatically to local
+//   browser WASM `sqlite-mvcc` index-only search (`searchMeta`).
 
 import { useEffect, useMemo, useState } from "react";
 
-import { useSqlQuery } from "../db/react.tsx";
+import { useSqlQuery, useSsrSeed } from "../db/react.tsx";
 import { formatDate } from "../lib/format.ts";
 import { pasteDate } from "../lib/paste.ts";
-import { fetchQueryEmbedding, getCachedQueryEmbedding } from "../lib/search-embed.ts";
+import {
+  fetchSearchTags,
+  fetchServerSearch,
+  getCachedSearchResponse,
+  getCachedSearchTags,
+} from "../lib/search-api.ts";
 import { formatThoughtTime, thoughtEpochMs } from "../lib/thoughts.ts";
 import {
   hybridSearchQuery,
+  normalizeSearchTags,
+  searchTagsQuery,
   type HybridSearchRow,
   type SearchMatchMode,
+  type SearchTagOption,
 } from "./Search.queries.ts";
 
 export type SearchResult =
@@ -138,60 +148,106 @@ function toSearchResult(row: HybridSearchRow, terms: readonly string[]): SearchR
   };
 }
 
-export function useSearchResults(query: string, limit: number) {
+export function useSearchResults(
+  query: string,
+  limit: number,
+  tags?: readonly string[],
+) {
   const search = query.trim();
+  const normalizedTags = normalizeSearchTags(tags);
+  const tagsKey = normalizedTags.join(",");
+  const activeTags = useMemo(() => normalizedTags, [tagsKey]);
+  const hasIntent = Boolean(search) || activeTags.length > 0;
+  const currentKey = `${limit}:${tagsKey}:${search}`;
 
-  // 1. Instant local BM25 full-text query (matches SSR preload args on first paint).
-  const lexicalArgs = useMemo(() => ({ search, limit }), [search, limit]);
-  const [lexicalRows, lexicalState] = useSqlQuery(hybridSearchQuery, lexicalArgs);
+  // 1. Synchronous SSR seed (used on SSR + first hydration paint, triggers 0 browser WASM reads).
+  const seedArgs = useMemo(
+    () => ({ search, ...(activeTags.length > 0 ? { tags: activeTags } : {}), limit }),
+    [activeTags, limit, search],
+  );
+  const ssrSeed = useSsrSeed(hybridSearchQuery, seedArgs);
 
-  // 2. Parallel non-blocking query embedding fetch for semantic IVF vector fusion.
-  const [embedState, setEmbedState] = useState<{
-    query: string;
-    vectorB64: string | null;
-    done: boolean;
+  // 2. Primary browser path: single Worker `POST /api/search` request (~4 KiB JSON, 0 `.cow` pages).
+  const [apiState, setApiState] = useState<{
+    key: string;
+    rows: HybridSearchRow[];
+    semantic: boolean;
+    status: "idle" | "loading" | "complete" | "fallback";
   }>(() => {
-    const cached = typeof window !== "undefined" && search.length >= 2 ? getCachedQueryEmbedding(search) : undefined;
-    return {
-      query: search,
-      vectorB64: cached ?? null,
-      done: cached !== undefined || search.length < 2,
-    };
+    if (typeof window === "undefined" || !hasIntent) {
+      return { key: currentKey, rows: [], semantic: false, status: "idle" };
+    }
+    const cached = getCachedSearchResponse(search, limit, activeTags);
+    if (cached) {
+      return { key: currentKey, rows: cached.rows, semantic: cached.semantic, status: "complete" };
+    }
+    return { key: currentKey, rows: [], semantic: false, status: "loading" };
   });
 
   useEffect(() => {
-    if (typeof window === "undefined" || search.length < 2) {
-      setEmbedState({ query: search, vectorB64: null, done: true });
+    if (typeof window === "undefined" || !hasIntent) {
+      setApiState({ key: currentKey, rows: [], semantic: false, status: "idle" });
       return;
     }
-    const cached = getCachedQueryEmbedding(search);
-    if (cached !== undefined) {
-      setEmbedState({ query: search, vectorB64: cached, done: true });
+    const cached = getCachedSearchResponse(search, limit, activeTags);
+    if (cached) {
+      setApiState({ key: currentKey, rows: cached.rows, semantic: cached.semantic, status: "complete" });
       return;
     }
     const controller = new AbortController();
-    setEmbedState({ query: search, vectorB64: null, done: false });
-    void fetchQueryEmbedding(search, controller.signal).then((vectorB64) => {
+    setApiState((prev) => ({
+      key: currentKey,
+      rows: prev.rows,
+      semantic: prev.semantic,
+      status: "loading",
+    }));
+    void fetchServerSearch(search, limit, activeTags, controller.signal).then((res) => {
       if (controller.signal.aborted) return;
-      setEmbedState({ query: search, vectorB64, done: true });
+      if (res) {
+        setApiState({ key: currentKey, rows: res.rows, semantic: res.semantic, status: "complete" });
+      } else {
+        setApiState({ key: currentKey, rows: [], semantic: false, status: "fallback" });
+      }
     });
     return () => {
       controller.abort();
     };
-  }, [search]);
+  }, [activeTags, currentKey, hasIntent, limit, search]);
 
-  const activeVectorB64 =
-    embedState.query === search && embedState.done ? embedState.vectorB64 : null;
+  const isFallback = apiState.key === currentKey && apiState.status === "fallback";
 
-  // 3. Hybrid FTS + Vector SQL query once the embedding arrives; keeps lexical rows visible while loading.
-  const hybridArgs = useMemo(
-    () => (activeVectorB64 ? { search, limit, vectorB64: activeVectorB64 } : { search: "", limit: 1 }),
-    [activeVectorB64, limit, search],
+  // 3. Offline fallback ONLY: local browser WASM query stays completely inert (`search: ""`) unless
+  //    `/api/search` fails (e.g. browser is offline).
+  const fallbackArgs = useMemo(
+    () =>
+      isFallback
+        ? { search, ...(activeTags.length > 0 ? { tags: activeTags } : {}), limit }
+        : { search: "", limit: 1 },
+    [activeTags, isFallback, limit, search],
   );
-  const [hybridRows, hybridState] = useSqlQuery(hybridSearchQuery, hybridArgs);
+  const [fallbackRows, fallbackState] = useSqlQuery(hybridSearchQuery, fallbackArgs);
 
-  const usingHybrid = Boolean(activeVectorB64) && hybridState.status === "complete";
-  const rows = usingHybrid ? hybridRows : lexicalRows;
+  let rows: HybridSearchRow[];
+  let complete: boolean;
+  let semanticActive = false;
+
+  if (!hasIntent) {
+    rows = [];
+    complete = true;
+  } else if (apiState.key === currentKey && apiState.status === "complete") {
+    rows = apiState.rows;
+    complete = true;
+    semanticActive = apiState.semantic;
+  } else if (isFallback) {
+    rows = fallbackRows;
+    complete = fallbackState.status === "complete";
+  } else if (ssrSeed.hasSeed) {
+    rows = ssrSeed.data;
+    complete = true;
+  } else {
+    rows = [];
+    complete = false;
+  }
 
   const terms = useMemo(() => queryTerms(search), [search]);
   const results = useMemo(
@@ -199,17 +255,74 @@ export function useSearchResults(query: string, limit: number) {
     [limit, rows, terms],
   );
 
-  const semanticPending =
-    search.length >= 2 &&
-    ((embedState.query !== search || !embedState.done) ||
-      (Boolean(activeVectorB64) && hybridState.status !== "complete"));
+  const semanticPending = Boolean(search) && !complete;
 
   return {
     terms,
     results,
-    complete: lexicalState.status === "complete",
+    complete,
     semanticPending,
-    semanticActive: usingHybrid,
+    semanticActive,
     hasMore: rows.length > limit,
   };
+}
+
+/**
+ * Load the unified tag catalog for `/search` typeahead.
+ * Paints synchronously from SSR seed on initial load, refreshes via `GET /api/search/tags` (~1.5 KiB
+ * JSON, 0 `.cow` pages), and only falls back to browser WASM if both API and SSR seed are absent.
+ */
+export function useSearchTags(): { tags: SearchTagOption[]; complete: boolean } {
+  const seedArgs = useMemo(() => ({}), []);
+  const ssrSeed = useSsrSeed(searchTagsQuery, seedArgs);
+
+  const [apiState, setApiState] = useState<{
+    tags: SearchTagOption[];
+    status: "loading" | "complete" | "fallback";
+  }>(() => {
+    if (typeof window === "undefined") {
+      return { tags: ssrSeed.hasSeed ? ssrSeed.data : [], status: ssrSeed.hasSeed ? "complete" : "loading" };
+    }
+    const cached = getCachedSearchTags();
+    if (cached) return { tags: cached, status: "complete" };
+    return { tags: ssrSeed.hasSeed ? ssrSeed.data : [], status: "loading" };
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const cached = getCachedSearchTags();
+    if (cached) {
+      setApiState({ tags: cached, status: "complete" });
+      return;
+    }
+    const controller = new AbortController();
+    void fetchSearchTags(controller.signal).then((tags) => {
+      if (controller.signal.aborted) return;
+      if (tags) {
+        setApiState({ tags, status: "complete" });
+      } else if (ssrSeed.hasSeed) {
+        setApiState({ tags: ssrSeed.data, status: "complete" });
+      } else {
+        setApiState({ tags: [], status: "fallback" });
+      }
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [ssrSeed.hasSeed]);
+
+  const isFallback = apiState.status === "fallback";
+  const fallbackArgs = useMemo(() => ({ enabled: isFallback }), [isFallback]);
+  const [fallbackTags, fallbackState] = useSqlQuery(searchTagsQuery, fallbackArgs);
+
+  if (apiState.status === "complete") {
+    return { tags: apiState.tags, complete: true };
+  }
+  if (isFallback) {
+    return { tags: fallbackTags, complete: fallbackState.status === "complete" };
+  }
+  if (ssrSeed.hasSeed) {
+    return { tags: ssrSeed.data, complete: true };
+  }
+  return { tags: [], complete: false };
 }

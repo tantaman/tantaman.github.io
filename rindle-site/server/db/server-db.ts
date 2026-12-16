@@ -87,7 +87,7 @@ async function ensureDbOpen(): Promise<MvccDatabase> {
     wasmModule,
     adapter,
     allowRemoteWrites: true,
-    maxCachedChunks: 96,  // 12 MiB RAM cache per isolate (96 x 128 KiB chunks)
+    maxCachedChunks: 192, // 12 MiB RAM cache per isolate (192 x 64 KiB chunks)
     maxConcurrency: 6,    // Cloudflare Workers concurrent subrequest cap
   });
   await db.open(PUBLIC_DB_URI);

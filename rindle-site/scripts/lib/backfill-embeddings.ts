@@ -129,7 +129,7 @@ export interface ComputeEmbeddingsOptions {
  *   (`getPlatformProxy({ remoteBindings: true })`) — no API token required.
  */
 export async function computeSearchEmbeddings(
-  docs: readonly SearchDocumentInput[],
+  docs: readonly Pick<SearchDocumentInput, "id" | "title" | "meta" | "body">[],
   opts: ComputeEmbeddingsOptions = {},
 ): Promise<Map<string, Uint8Array>> {
   const cachePath = opts.cachePath ?? DEFAULT_CACHE_PATH;

@@ -100,16 +100,12 @@ async function main() {
     );
 
     if (pubMissing.length > 0 || privMissing.length > 0) {
-      const toInputs = (rows: StoredSearchDocRow[]): SearchDocumentInput[] =>
+      const toInputs = (rows: StoredSearchDocRow[]): Array<Pick<SearchDocumentInput, "id" | "title" | "meta" | "body">> =>
         rows.map((r) => ({
           id: r.id,
-          itemKind: r.itemKind,
-          itemId: r.itemId,
           title: r.title,
           meta: r.meta,
           body: r.body,
-          rank: Number(r.rank),
-          contentRevision: r.contentRevision,
         }));
 
       const embeddings = await computeSearchEmbeddings([

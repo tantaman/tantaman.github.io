@@ -61,6 +61,23 @@ export function useDbClient(): BrowserDbClient | null {
   return useContext(DbContext).client;
 }
 
+/** Read a preloaded SSR seed synchronously without triggering a browser Web Worker query. */
+export function useSsrSeed<TArgs, TData>(
+  factory: QueryFactory<TArgs, TData>,
+  args: TArgs,
+): { hasSeed: boolean; data: TData } {
+  const { ssrSeeds } = useContext(DbContext);
+  const bound: BoundQuery<TArgs, TData> = useMemo(
+    () => factory(args),
+    [factory, JSON.stringify(args)],
+  );
+  const hasSeed = Object.prototype.hasOwnProperty.call(ssrSeeds, bound.key);
+  return {
+    hasSeed,
+    data: hasSeed ? (ssrSeeds[bound.key] as TData) : bound.def.empty,
+  };
+}
+
 /**
  * Subscribe a React component to a typed SQL query factory (`postsQuery`, `thoughtQuery`, etc.).
  * Returns `[data, { status, error }]` matching the previous `useRoot` ergonomics:

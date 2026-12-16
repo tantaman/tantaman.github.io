@@ -116,11 +116,58 @@ async function upsertSearchDocument(
   doc: SearchDocumentInput,
   embedding: Uint8Array | null = null,
 ): Promise<void> {
+  const existing = await tx.queryOne<{ docId: number }>(
+    `SELECT docId FROM ${schema}.searchDocument WHERE id = ?`,
+    [doc.id],
+  );
+  if (existing) {
+    await tx.exec(
+      `UPDATE ${schema}.searchDocument
+       SET itemKind = ?, itemId = ?, title = ?, meta = ?, body = ?, rank = ?, contentRevision = ?, embedding = ?
+       WHERE docId = ?`,
+      [
+        doc.itemKind,
+        doc.itemId,
+        doc.title,
+        doc.meta,
+        doc.body,
+        doc.rank,
+        doc.contentRevision,
+        embedding,
+        existing.docId,
+      ],
+    );
+    await tx.exec(
+      `INSERT OR REPLACE INTO ${schema}.searchMeta
+       (docId, id, itemKind, itemId, title, subtitle, date, timestamp, color, language, snippetFallback)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        existing.docId,
+        doc.id,
+        doc.itemKind,
+        doc.itemId,
+        doc.title,
+        doc.subtitle,
+        doc.date,
+        doc.rank,
+        doc.color,
+        doc.language,
+        doc.snippetFallback,
+      ],
+    );
+    return;
+  }
+
+  const nextRow = await tx.queryOne<{ nextId: number }>(
+    `SELECT COALESCE(MAX(docId), 0) + 1 AS nextId FROM ${schema}.searchDocument`,
+  );
+  const docId = Number(nextRow?.nextId ?? 1);
   await tx.exec(
-    `INSERT OR REPLACE INTO ${schema}.searchDocument
-     (id, itemKind, itemId, title, meta, body, rank, contentRevision, embedding)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO ${schema}.searchDocument
+     (docId, id, itemKind, itemId, title, meta, body, rank, contentRevision, embedding)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
+      docId,
       doc.id,
       doc.itemKind,
       doc.itemId,
@@ -132,6 +179,24 @@ async function upsertSearchDocument(
       embedding,
     ],
   );
+  await tx.exec(
+    `INSERT OR REPLACE INTO ${schema}.searchMeta
+     (docId, id, itemKind, itemId, title, subtitle, date, timestamp, color, language, snippetFallback)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      docId,
+      doc.id,
+      doc.itemKind,
+      doc.itemId,
+      doc.title,
+      doc.subtitle,
+      doc.date,
+      doc.rank,
+      doc.color,
+      doc.language,
+      doc.snippetFallback,
+    ],
+  );
 }
 
 async function deleteSearchDocument(
@@ -140,7 +205,9 @@ async function deleteSearchDocument(
   itemKind: SearchItemKind,
   itemId: string,
 ): Promise<void> {
-  await tx.exec(`DELETE FROM ${schema}.searchDocument WHERE id = ?`, [searchDocId(itemKind, itemId)]);
+  const id = searchDocId(itemKind, itemId);
+  await tx.exec(`DELETE FROM ${schema}.searchDocument WHERE id = ?`, [id]);
+  await tx.exec(`DELETE FROM ${schema}.searchMeta WHERE id = ?`, [id]);
 }
 
 async function readExistingSearchEmbedding(
@@ -326,6 +393,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("postAuthor");
         invalidated.add("author");
         invalidated.add("searchDocument");
+        invalidated.add("searchMeta");
         const postSearchDoc = buildPostSearchDoc(a.post);
         const { publishedHeads: h } = await db.withWriteTransaction(async (tx) => {
           const p = a.post;
@@ -376,6 +444,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("postAuthor");
         invalidated.add("postComment");
         invalidated.add("searchDocument");
+        invalidated.add("searchMeta");
         const { publishedHeads: h } = await db.withWriteTransaction(async (tx) => {
           await tx.exec(`DELETE FROM main.postFacet WHERE postId = ?`, [a.id]);
           await tx.exec(`DELETE FROM main.postAuthor WHERE postId = ?`, [a.id]);
@@ -506,6 +575,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("pasteAttachment");
         invalidated.add("pasteFile");
         invalidated.add("searchDocument");
+        invalidated.add("searchMeta");
 
         let inherited: Array<{
           storageKey: string;
@@ -627,6 +697,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("pasteFile");
         invalidated.add("pasteRevision");
         invalidated.add("searchDocument");
+        invalidated.add("searchMeta");
 
         // 1. Insert revision into `priv.pasteRevision` first (revisions are always admin-only in `priv`).
         if (loc.schema === "main") {
@@ -726,6 +797,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("pasteFile");
         invalidated.add("pasteComment");
         invalidated.add("searchDocument");
+        invalidated.add("searchMeta");
 
         if (loc.schema === dst) {
           const { publishedHeads: h } = await db.withWriteTransaction(async (tx) => {
@@ -733,9 +805,14 @@ export async function runAuthoritativeMutation(
               a.shared, a.sharedAt, a.id,
             ]);
             const nextRank = Number(a.shared === 1 ? (a.sharedAt ?? loc.row.createdAt ?? 0) : (loc.row.createdAt ?? 0));
+            const pasteDocId = searchDocId("paste", a.id);
             await tx.exec(`UPDATE ${dst}.searchDocument SET rank = ? WHERE id = ?`, [
               nextRank,
-              searchDocId("paste", a.id),
+              pasteDocId,
+            ]);
+            await tx.exec(`UPDATE ${dst}.searchMeta SET timestamp = ? WHERE id = ?`, [
+              nextRank,
+              pasteDocId,
             ]);
           });
           mergeHeads(allHeads, h);
@@ -812,6 +889,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("framingNode");
         invalidated.add("framingEdge");
         invalidated.add("searchDocument");
+        invalidated.add("searchMeta");
 
         // Reconnect forks & remove dangling framing references in BOTH schemas cleanly.
         for (const schema of ["main", "priv"] as const) {
@@ -876,6 +954,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("album");
         invalidated.add("thoughtAlbum");
         invalidated.add("searchDocument");
+        invalidated.add("searchMeta");
 
         if (a.thought.parentId !== null) {
           const parentLoc = await locateRow<{ id: string }>(db, "thought", a.thought.parentId);
@@ -1156,6 +1235,7 @@ export async function runAuthoritativeMutation(
         invalidated.add("thoughtTag");
         invalidated.add("tag");
         invalidated.add("searchDocument");
+        invalidated.add("searchMeta");
 
         // 1. Apply in-place updates in `src` first (or directly compute updated row for move)
         if (src === dst) {
@@ -1164,6 +1244,7 @@ export async function runAuthoritativeMutation(
                 id: a.id,
                 body: a.body,
                 createdAt: Number(cur.createdAt),
+                color: cur.color != null ? String(cur.color) : null,
                 contentRevision: a.contentRevision,
               })
             : null;
@@ -1278,6 +1359,7 @@ export async function runAuthoritativeMutation(
             id: a.id,
             body: String(updatedThought.body),
             createdAt: Number(cur.createdAt),
+            color: updatedThought.color != null ? String(updatedThought.color) : null,
             contentRevision: String(updatedThought.contentRevision ?? cur.contentRevision ?? ""),
           });
 
@@ -1389,7 +1471,7 @@ export async function runAuthoritativeMutation(
         for (const t of [
           "thought", "thoughtHistory", "thoughtAttachment", "thoughtTag", "tag", "thoughtEdge",
           "event", "question", "location", "book", "thoughtMovie", "thoughtAlbum", "thoughtBookmark",
-          "clusterMembership", "task", "project", "framingNode", "framingEdge", "searchDocument",
+          "clusterMembership", "task", "project", "framingNode", "framingEdge", "searchDocument", "searchMeta",
         ]) {
           invalidated.add(t);
         }

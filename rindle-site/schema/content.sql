@@ -441,7 +441,8 @@ CREATE TABLE IF NOT EXISTS pasteComment (
 );
 
 CREATE TABLE IF NOT EXISTS searchDocument (
-  id TEXT NOT NULL PRIMARY KEY,
+  docId INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
   itemKind TEXT NOT NULL,
   itemId TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
@@ -450,6 +451,20 @@ CREATE TABLE IF NOT EXISTS searchDocument (
   rank REAL NOT NULL DEFAULT 0,
   contentRevision TEXT NOT NULL DEFAULT '',
   embedding BLOB
+);
+
+CREATE TABLE IF NOT EXISTS searchMeta (
+  docId INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  itemKind TEXT NOT NULL,
+  itemId TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  subtitle TEXT NOT NULL DEFAULT '',
+  date TEXT,
+  timestamp REAL NOT NULL DEFAULT 0,
+  color TEXT,
+  language TEXT,
+  snippetFallback TEXT NOT NULL DEFAULT ''
 );
 
 -- Indexes
@@ -576,4 +591,4 @@ CREATE INDEX IF NOT EXISTS search_doc_fts ON searchDocument
   WITH (tokenizer = 'porter', weights = '4.0, 2.0, 1.0');
 CREATE INDEX IF NOT EXISTS search_doc_vec ON searchDocument
   USING vec_ivf(embedding)
-  WITH (dims = 768, metric = 'cosine', quant = 'f16', lists = 16, nprobe = 6);
+  WITH (dims = 768, metric = 'cosine', quant = 'f16', lists = 32, nprobe = 4);

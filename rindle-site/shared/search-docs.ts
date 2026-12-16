@@ -26,10 +26,30 @@ export interface SearchDocumentInput {
   body: string;
   rank: number;
   contentRevision: string;
+  /** Compact display metadata stored in `searchMeta` so search avoids reading base tables. */
+  subtitle: string;
+  date: string | null;
+  color: string | null;
+  language: string | null;
+  snippetFallback: string;
 }
 
 export function searchDocId(kind: SearchItemKind, itemId: string): string {
   return `${kind}:${itemId}`;
+}
+
+function compactPlainText(raw: string | null | undefined, maxLen = 240): string {
+  const cleaned = (raw || "")
+    .replace(/```[\s\S]*?```/gu, " ")
+    .replace(/<[^>]+>/gu, " ")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, "$1")
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/gu, (_m, target: string, display?: string) => display || target)
+    .replace(/[#*_~>`|]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1).trim()}…`;
 }
 
 function parseStringArrayJson(raw: string | null | undefined): string[] {
@@ -48,6 +68,8 @@ function parseStringArrayJson(raw: string | null | undefined): string[] {
 export function buildPostSearchDoc(post: {
   id: string;
   title: string;
+  date?: string | null;
+  color?: string | null;
   description?: string | null;
   thesis?: string | null;
   tags?: string | null;
@@ -62,6 +84,7 @@ export function buildPostSearchDoc(post: {
     .map((s) => s.trim())
     .filter(Boolean)
     .join(" ");
+  const subtitle = (post.description || post.thesis || "").trim();
   return {
     id: searchDocId("post", post.id),
     itemKind: "post",
@@ -71,6 +94,11 @@ export function buildPostSearchDoc(post: {
     body: post.body ?? "",
     rank: Number(post.publishedAt ?? 0),
     contentRevision: post.contentRevision || String(post.publishedAt ?? 0),
+    subtitle: compactPlainText(subtitle, 240),
+    date: post.date ?? null,
+    color: post.color ?? null,
+    language: null,
+    snippetFallback: compactPlainText(subtitle || post.body, 240),
   };
 }
 
@@ -78,6 +106,7 @@ export function buildThoughtSearchDoc(thought: {
   id: string;
   body: string;
   createdAt: number;
+  color?: string | null;
   contentRevision?: string | null;
 }): SearchDocumentInput {
   return {
@@ -89,6 +118,11 @@ export function buildThoughtSearchDoc(thought: {
     body: thought.body ?? "",
     rank: Number(thought.createdAt ?? 0),
     contentRevision: thought.contentRevision || String(thought.createdAt ?? 0),
+    subtitle: "",
+    date: null,
+    color: thought.color ?? null,
+    language: null,
+    snippetFallback: compactPlainText(thought.body, 280),
   };
 }
 
@@ -112,6 +146,7 @@ export function buildPasteSearchDoc(paste: {
     Number(paste.shared ?? 0) === 1
       ? Number(paste.sharedAt ?? paste.createdAt ?? 0)
       : Number(paste.createdAt ?? 0);
+  const subtitle = (paste.excerpt || "").trim();
   return {
     id: searchDocId("paste", paste.id),
     itemKind: "paste",
@@ -121,6 +156,11 @@ export function buildPasteSearchDoc(paste: {
     body: paste.body ?? "",
     rank,
     contentRevision: paste.contentRevision || String(paste.updatedAt ?? paste.createdAt ?? 0),
+    subtitle: compactPlainText(subtitle, 240),
+    date: null,
+    color: null,
+    language: paste.language ?? null,
+    snippetFallback: compactPlainText(subtitle || paste.body, 240),
   };
 }
 
@@ -149,15 +189,19 @@ export function buildEmbeddingText(doc: Pick<SearchDocumentInput, "title" | "met
 const EXPLICIT_FTS_SYNTAX_RE =
   /"[^"]+"|\b(?:title|meta|body):[\p{L}\p{N}_*"']|[\p{L}\p{N}_]\*|\b(?:AND|OR|NOT)\b|[()]/u;
 const WORD_TOKEN_RE = /[\p{L}\p{N}]+/gu;
+const FTS_STOPWORDS = new Set([
+  "a", "an", "and", "are", "as", "at", "be", "by", "for", "from",
+  "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "with",
+]);
 
 /**
  * Convert raw user search input into a safe `sqlite-mvcc` FTS query string.
  *
  * - Power-user FTS syntax (quoted phrases `"..."`, boolean `AND`/`OR`/`NOT`, column filters
  *   `title:`/`meta:`/`body:`, prefix `*`, parens) is preserved after balancing stray quotes.
- * - Natural-language input is tokenized into lowercase words (capped at 8 terms) with a
- *   typeahead prefix disjunction on the trailing word (`(term OR term*)`) so both Porter-stemmed
- *   exact terms (`running` -> `run`) and partial mid-word prefixes (`datab` -> `datab*`) match.
+ * - Natural-language input drops ubiquitous English stopwords (when informative terms remain) so
+ *   we never scan huge stopword posting lists, caps at 8 terms, and applies a typeahead prefix
+ *   disjunction on the trailing word (`(term OR term*)`) for Porter + partial prefix matching.
  * - Returns `""` when no searchable tokens exist (e.g. punctuation-only input).
  */
 export function buildFtsQuery(rawInput: string): string {
@@ -172,18 +216,21 @@ export function buildFtsQuery(rawInput: string): string {
     if (cleaned) return cleaned;
   }
 
-  const tokens: string[] = [];
+  const rawTokens: string[] = [];
   const seen = new Set<string>();
   for (const m of trimmed.toLowerCase().matchAll(WORD_TOKEN_RE)) {
     const tok = m[0];
     if (!tok || tok.length > 64) continue;
     if (!seen.has(tok)) {
       seen.add(tok);
-      tokens.push(tok);
-      if (tokens.length >= 8) break;
+      rawTokens.push(tok);
+      if (rawTokens.length >= 16) break;
     }
   }
-  if (tokens.length === 0) return "";
+  if (rawTokens.length === 0) return "";
+
+  const informative = rawTokens.filter((t) => !FTS_STOPWORDS.has(t));
+  const tokens = (informative.length > 0 ? informative : rawTokens).slice(0, 8);
 
   const parts = tokens.map((tok, idx) => {
     const isLast = idx === tokens.length - 1;

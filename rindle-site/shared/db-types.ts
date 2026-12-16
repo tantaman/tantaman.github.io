@@ -389,6 +389,7 @@ export interface PasteComment {
 }
 
 export interface SearchDocumentRow {
+  docId: number;
   id: string;
   itemKind: "post" | "thought" | "paste";
   itemId: string;
@@ -398,6 +399,20 @@ export interface SearchDocumentRow {
   rank: number;
   contentRevision: string;
   embedding: Uint8Array | null;
+}
+
+export interface SearchMetaRow {
+  docId: number;
+  id: string;
+  itemKind: "post" | "thought" | "paste";
+  itemId: string;
+  title: string;
+  subtitle: string;
+  date: string | null;
+  timestamp: number;
+  color: string | null;
+  language: string | null;
+  snippetFallback: string;
 }
 
 export type Author = AuthorRow;

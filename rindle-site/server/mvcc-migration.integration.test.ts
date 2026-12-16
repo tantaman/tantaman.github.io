@@ -22,8 +22,10 @@ import { postQuery } from "../src/components/PostView.queries.ts";
 import { postsQuery } from "../src/components/PostCard.queries.ts";
 import {
   hybridSearchQuery,
+  normalizeSearchTags,
   searchPastesQuery,
   searchPostsQuery,
+  searchTagsQuery,
   searchThoughtsQuery,
 } from "../src/components/Search.queries.ts";
 import { thoughtQuery, thoughtsQuery } from "../src/components/ThoughtCard.queries.ts";
@@ -693,6 +695,175 @@ test("sqlite-mvcc dual-DB mutations, visibility moves, R2 proxy, capability URLs
       assert.equal(segResp.status, 206);
       assert.equal((await segResp.arrayBuffer()).byteLength, 128);
       assert.match(segResp.headers.get("Cache-Control") ?? "", /immutable/);
+    });
+
+    await t.test("searchTagsQuery and tag-filtered hybridSearchQuery support catalog aggregation, AND filtering, and private tag isolation", async () => {
+      assert.deepEqual(
+        normalizeSearchTags(["  #Software ", "SYSTEMS", "software", "##", "", "craft"]),
+        ["software", "systems", "craft"],
+      );
+
+      // Save a post with both a subject `tag` ("software") and a thematic `concern` ("systems").
+      const taggedPostId = "2026-12-15-tagged-systems";
+      await runAuthoritativeMutation(
+        "savePost",
+        {
+          post: {
+            id: taggedPostId,
+            title: "Tagged Systems Architecture",
+            date: "2026-12-15",
+            publishedAt: Date.parse("2026-12-15T00:00:00Z"),
+            description: "Systems thinking with xylophone resonance.",
+            thesis: null,
+            tags: JSON.stringify(["software"]),
+            concern: JSON.stringify(["systems"]),
+            form: "essay",
+            kind: "original",
+            image: null,
+            html: "<p>Tagged systems post</p>",
+            body: "Tagged systems post discussing architecture and xylophone harmonics.",
+            cardImage: null,
+            pinned: 0,
+            readingMinutes: 1,
+            color: null,
+            contentRevision: ulid(),
+            colorRevision: null,
+            colorProjectionVersion: null,
+            colorStatus: "pending",
+          },
+          facets: [
+            { id: ulid(), facet: "tag", value: "software", position: 0 },
+            { id: ulid(), facet: "concern", value: "systems", position: 0 },
+          ],
+          postAuthorId: ulid(),
+        },
+        ADMIN,
+      );
+
+      // Create a public thought tagged #software + #notes, and a private thought tagged #software + #secretlab.
+      const pubThoughtId = ulid();
+      const privThoughtId = ulid();
+      const emptyEnrichments = {
+        projects: [], tasks: [], taskDependencies: [], events: [], questions: [],
+        locations: [], movies: [], books: [], albums: [],
+      };
+      await runAuthoritativeMutation(
+        "createThought",
+        {
+          thought: {
+            id: pubThoughtId,
+            body: "Public note on #software and #notes with xylophone mention",
+            bodyHash: "tag-pub-1",
+            createdAt: 50_000,
+            updatedAt: 50_000,
+            parentId: null,
+            private: 0,
+            contentRevision: ulid(),
+          },
+          tags: [
+            { id: ulid(), tagId: "software", name: "software", normalizedName: "software", position: 0 },
+            { id: ulid(), tagId: "notes", name: "notes", normalizedName: "notes", position: 1 },
+          ],
+          attachments: [],
+          edges: [],
+          enrichments: emptyEnrichments,
+        },
+        ADMIN,
+      );
+      await runAuthoritativeMutation(
+        "createThought",
+        {
+          thought: {
+            id: privThoughtId,
+            body: "Private thought on #software and #secretlab",
+            bodyHash: "tag-priv-1",
+            createdAt: 60_000,
+            updatedAt: 60_000,
+            parentId: null,
+            private: 1,
+            contentRevision: ulid(),
+          },
+          tags: [
+            { id: ulid(), tagId: "software", name: "software", normalizedName: "software", position: 0 },
+            { id: ulid(), tagId: "secretlab", name: "secretlab", normalizedName: "secretlab", position: 1 },
+          ],
+          attachments: [],
+          edges: [],
+          enrichments: emptyEnrichments,
+        },
+        ADMIN,
+      );
+
+      // Disabled fallback query returns empty without scanning.
+      assert.deepEqual(await runQuery(searchTagsQuery, { enabled: false }, false), []);
+
+      // Public tag catalog sees post tags, post concerns, and public thought tags — NEVER private tags.
+      const pubCatalog = await runQuery(searchTagsQuery, {}, false);
+      const pubByTag = new Map(pubCatalog.map((opt) => [opt.tag, opt]));
+      assert.ok(pubByTag.has("software"));
+      assert.equal(pubByTag.get("software")?.postCount, 2);
+      assert.equal(pubByTag.get("software")?.thoughtCount, 1);
+      assert.equal(pubByTag.get("software")?.count, 3);
+      assert.deepEqual([...(pubByTag.get("software")?.facets ?? [])].sort(), ["tag", "thought"]);
+      assert.equal(pubByTag.get("systems")?.postCount, 1);
+      assert.deepEqual(pubByTag.get("systems")?.facets, ["concern"]);
+      assert.equal(pubByTag.get("notes")?.thoughtCount, 1);
+      assert.equal(pubByTag.has("secretlab"), false, "anonymous catalog must not leak private tags");
+
+      // Admin tag catalog includes private thought tags and counts.
+      const adminCatalog = await runQuery(searchTagsQuery, {}, true);
+      const adminByTag = new Map(adminCatalog.map((opt) => [opt.tag, opt]));
+      assert.equal(adminByTag.get("software")?.thoughtCount, 2);
+      assert.equal(adminByTag.get("software")?.count, 4);
+      assert.equal(adminByTag.get("secretlab")?.thoughtCount, 1);
+
+      // Tag-only search returns posts + thoughts ordered newest-first with matchMode "tag".
+      const pubSoftwareHits = await runQuery(
+        hybridSearchQuery,
+        { search: "", tags: ["software"], limit: 10 },
+        false,
+      );
+      assert.equal(pubSoftwareHits.length, 3);
+      assert.ok(pubSoftwareHits.every((h) => h.matchMode === "tag"));
+      assert.ok(!pubSoftwareHits.some((h) => h.id === privThoughtId));
+
+      const adminSoftwareHits = await runQuery(
+        hybridSearchQuery,
+        { search: "", tags: ["software"], limit: 10 },
+        true,
+      );
+      assert.equal(adminSoftwareHits.length, 4);
+      assert.ok(adminSoftwareHits.some((h) => h.id === privThoughtId));
+
+      // Multi-tag AND intersection: only `taggedPostId` has BOTH `software` and `systems`.
+      const intersectionHits = await runQuery(
+        hybridSearchQuery,
+        { search: "", tags: ["software", "systems"], limit: 10 },
+        false,
+      );
+      assert.deepEqual(
+        intersectionHits.map((h) => h.id),
+        [taggedPostId],
+      );
+
+      // Combined tag + FTS query filters lexical matches to items matching all tags.
+      const scopedTextHits = await runQuery(
+        hybridSearchQuery,
+        { search: "xylophone", tags: ["notes"], limit: 10 },
+        false,
+      );
+      assert.deepEqual(
+        scopedTextHits.map((h) => h.id),
+        [pubThoughtId],
+      );
+
+      // Unmatched tag intersection returns empty cleanly.
+      const noneHits = await runQuery(
+        hybridSearchQuery,
+        { search: "xylophone", tags: ["software", "nonexistent"], limit: 10 },
+        false,
+      );
+      assert.deepEqual(noneHits, []);
     });
   } finally {
     resetServerDb();

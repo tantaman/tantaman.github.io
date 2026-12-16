@@ -20,6 +20,7 @@ import { Route as ShellSlugRouteImport } from './routes/_shell.$slug'
 import { Route as ShellWriteRouteImport } from './routes/_shell.write'
 import { Route as ApiAttachmentsRouteImport } from './routes/api.attachments'
 import { Route as ApiMutateRouteImport } from './routes/api.mutate'
+import { Route as ApiSearchRouteImport } from './routes/api.search'
 import { Route as PasteIndexRouteImport } from './routes/paste.index'
 import { Route as PasteIdRouteImport } from './routes/paste.$id'
 import { Route as PasteAllRouteImport } from './routes/paste.all'
@@ -42,6 +43,7 @@ import { Route as ApiDbSplatRouteImport } from './routes/api.db.$'
 import { Route as ApiDhaReportsRouteImport } from './routes/api.dha.reports'
 import { Route as ApiPasteIdRouteImport } from './routes/api.paste.$id'
 import { Route as ApiSearchEmbedRouteImport } from './routes/api.search.embed'
+import { Route as ApiSearchTagsRouteImport } from './routes/api.search.tags'
 import { Route as PasteIdIndexRouteImport } from './routes/paste.$id.index'
 import { Route as PasteIdDiffRouteImport } from './routes/paste.$id.diff'
 import { Route as PasteIdEditRouteImport } from './routes/paste.$id.edit'
@@ -112,6 +114,11 @@ const ApiAttachmentsRoute = ApiAttachmentsRouteImport.update({
 const ApiMutateRoute = ApiMutateRouteImport.update({
   id: '/api/mutate',
   path: '/api/mutate',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiSearchRoute = ApiSearchRouteImport.update({
+  id: '/api/search',
+  path: '/api/search',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PasteIndexRoute = PasteIndexRouteImport.update({
@@ -220,9 +227,14 @@ const ApiPasteIdRoute = ApiPasteIdRouteImport.update({
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiSearchEmbedRoute = ApiSearchEmbedRouteImport.update({
-  id: '/api/search/embed',
-  path: '/api/search/embed',
-  getParentRoute: () => rootRouteImport,
+  id: '/embed',
+  path: '/embed',
+  getParentRoute: () => ApiSearchRoute,
+} as any)
+const ApiSearchTagsRoute = ApiSearchTagsRouteImport.update({
+  id: '/tags',
+  path: '/tags',
+  getParentRoute: () => ApiSearchRoute,
 } as any)
 const PasteIdIndexRoute = PasteIdIndexRouteImport.update({
   id: '/',
@@ -321,6 +333,7 @@ export interface FileRoutesByFullPath {
   '/write': typeof ShellWriteRoute
   '/api/attachments': typeof ApiAttachmentsRouteWithChildren
   '/api/mutate': typeof ApiMutateRoute
+  '/api/search': typeof ApiSearchRouteWithChildren
   '/paste/$id': typeof PasteIdRouteWithChildren
   '/paste/all': typeof PasteAllRoute
   '/paste/files': typeof PasteFilesRoute
@@ -342,6 +355,7 @@ export interface FileRoutesByFullPath {
   '/api/dha/reports': typeof ApiDhaReportsRouteWithChildren
   '/api/paste/$id': typeof ApiPasteIdRouteWithChildren
   '/api/search/embed': typeof ApiSearchEmbedRoute
+  '/api/search/tags': typeof ApiSearchTagsRoute
   '/paste/$id/diff': typeof PasteIdDiffRoute
   '/paste/$id/edit': typeof PasteIdEditRoute
   '/paste/$id/files': typeof PasteIdFilesRoute
@@ -368,6 +382,7 @@ export interface FileRoutesByTo {
   '/$slug': typeof ShellSlugRoute
   '/write': typeof ShellWriteRoute
   '/api/mutate': typeof ApiMutateRoute
+  '/api/search': typeof ApiSearchRouteWithChildren
   '/paste/all': typeof PasteAllRoute
   '/paste/files': typeof PasteFilesRoute
   '/thoughts/$id': typeof ThoughtsIdRoute
@@ -389,6 +404,7 @@ export interface FileRoutesByTo {
   '/api/dha/reports': typeof ApiDhaReportsRouteWithChildren
   '/api/paste/$id': typeof ApiPasteIdRouteWithChildren
   '/api/search/embed': typeof ApiSearchEmbedRoute
+  '/api/search/tags': typeof ApiSearchTagsRoute
   '/paste/$id/diff': typeof PasteIdDiffRoute
   '/paste/$id/edit': typeof PasteIdEditRoute
   '/paste/$id/files': typeof PasteIdFilesRoute
@@ -420,6 +436,7 @@ export interface FileRoutesById {
   '/_shell/write': typeof ShellWriteRoute
   '/api/attachments': typeof ApiAttachmentsRouteWithChildren
   '/api/mutate': typeof ApiMutateRoute
+  '/api/search': typeof ApiSearchRouteWithChildren
   '/paste/$id': typeof PasteIdRouteWithChildren
   '/paste/all': typeof PasteAllRoute
   '/paste/files': typeof PasteFilesRoute
@@ -442,6 +459,7 @@ export interface FileRoutesById {
   '/api/dha/reports': typeof ApiDhaReportsRouteWithChildren
   '/api/paste/$id': typeof ApiPasteIdRouteWithChildren
   '/api/search/embed': typeof ApiSearchEmbedRoute
+  '/api/search/tags': typeof ApiSearchTagsRoute
   '/paste/$id/diff': typeof PasteIdDiffRoute
   '/paste/$id/edit': typeof PasteIdEditRoute
   '/paste/$id/files': typeof PasteIdFilesRoute
@@ -474,6 +492,7 @@ export interface FileRouteTypes {
     | '/write'
     | '/api/attachments'
     | '/api/mutate'
+    | '/api/search'
     | '/paste/$id'
     | '/paste/all'
     | '/paste/files'
@@ -495,6 +514,7 @@ export interface FileRouteTypes {
     | '/api/dha/reports'
     | '/api/paste/$id'
     | '/api/search/embed'
+    | '/api/search/tags'
     | '/paste/$id/diff'
     | '/paste/$id/edit'
     | '/paste/$id/files'
@@ -521,6 +541,7 @@ export interface FileRouteTypes {
     | '/$slug'
     | '/write'
     | '/api/mutate'
+    | '/api/search'
     | '/paste/all'
     | '/paste/files'
     | '/thoughts/$id'
@@ -542,6 +563,7 @@ export interface FileRouteTypes {
     | '/api/dha/reports'
     | '/api/paste/$id'
     | '/api/search/embed'
+    | '/api/search/tags'
     | '/paste/$id/diff'
     | '/paste/$id/edit'
     | '/paste/$id/files'
@@ -572,6 +594,7 @@ export interface FileRouteTypes {
     | '/_shell/write'
     | '/api/attachments'
     | '/api/mutate'
+    | '/api/search'
     | '/paste/$id'
     | '/paste/all'
     | '/paste/files'
@@ -594,6 +617,7 @@ export interface FileRouteTypes {
     | '/api/dha/reports'
     | '/api/paste/$id'
     | '/api/search/embed'
+    | '/api/search/tags'
     | '/paste/$id/diff'
     | '/paste/$id/edit'
     | '/paste/$id/files'
@@ -623,12 +647,12 @@ export interface RootRouteChildren {
   ThoughtsRoute: typeof ThoughtsRouteWithChildren
   ApiAttachmentsRoute: typeof ApiAttachmentsRouteWithChildren
   ApiMutateRoute: typeof ApiMutateRoute
+  ApiSearchRoute: typeof ApiSearchRouteWithChildren
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiAuthDevLoginRoute: typeof ApiAuthDevLoginRoute
   ApiDbSplatRoute: typeof ApiDbSplatRoute
   ApiDhaReportsRoute: typeof ApiDhaReportsRouteWithChildren
   ApiPasteIdRoute: typeof ApiPasteIdRouteWithChildren
-  ApiSearchEmbedRoute: typeof ApiSearchEmbedRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -708,6 +732,13 @@ declare module '@tanstack/react-router' {
       path: '/api/mutate'
       fullPath: '/api/mutate'
       preLoaderRoute: typeof ApiMutateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/search': {
+      id: '/api/search'
+      path: '/api/search'
+      fullPath: '/api/search'
+      preLoaderRoute: typeof ApiSearchRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/paste/': {
@@ -859,10 +890,17 @@ declare module '@tanstack/react-router' {
     }
     '/api/search/embed': {
       id: '/api/search/embed'
-      path: '/api/search/embed'
+      path: '/embed'
       fullPath: '/api/search/embed'
       preLoaderRoute: typeof ApiSearchEmbedRouteImport
-      parentRoute: typeof rootRouteImport
+      parentRoute: typeof ApiSearchRoute
+    }
+    '/api/search/tags': {
+      id: '/api/search/tags'
+      path: '/tags'
+      fullPath: '/api/search/tags'
+      preLoaderRoute: typeof ApiSearchTagsRouteImport
+      parentRoute: typeof ApiSearchRoute
     }
     '/paste/$id/': {
       id: '/paste/$id/'
@@ -1107,6 +1145,20 @@ const ApiAttachmentsRouteWithChildren = ApiAttachmentsRoute._addFileChildren(
   ApiAttachmentsRouteChildren,
 )
 
+interface ApiSearchRouteChildren {
+  ApiSearchEmbedRoute: typeof ApiSearchEmbedRoute
+  ApiSearchTagsRoute: typeof ApiSearchTagsRoute
+}
+
+const ApiSearchRouteChildren: ApiSearchRouteChildren = {
+  ApiSearchEmbedRoute: ApiSearchEmbedRoute,
+  ApiSearchTagsRoute: ApiSearchTagsRoute,
+}
+
+const ApiSearchRouteWithChildren = ApiSearchRoute._addFileChildren(
+  ApiSearchRouteChildren,
+)
+
 interface ApiDhaReportsRouteChildren {
   ApiDhaReportsDateRoute: typeof ApiDhaReportsDateRoute
 }
@@ -1142,12 +1194,12 @@ const rootRouteChildren: RootRouteChildren = {
   ThoughtsRoute: ThoughtsRouteWithChildren,
   ApiAttachmentsRoute: ApiAttachmentsRouteWithChildren,
   ApiMutateRoute: ApiMutateRoute,
+  ApiSearchRoute: ApiSearchRouteWithChildren,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiAuthDevLoginRoute: ApiAuthDevLoginRoute,
   ApiDbSplatRoute: ApiDbSplatRoute,
   ApiDhaReportsRoute: ApiDhaReportsRouteWithChildren,
   ApiPasteIdRoute: ApiPasteIdRouteWithChildren,
-  ApiSearchEmbedRoute: ApiSearchEmbedRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -25,7 +25,7 @@ const WASM_MISS_KIND_HEAD = 0;
 const WASM_MISS_KIND_PAGE = 1;
 
 export const PAGE_SIZE = 4096;
-export const CHUNK_PAGES = 32; // 128 KiB aligned Range GETs (halves cold FTS/IVF RTTs over R2)
+export const CHUNK_PAGES = 16; // 64 KiB aligned Range GETs
 export const CHUNK_BYTES = CHUNK_PAGES * PAGE_SIZE;
 
 export type SqlValue = string | number | null | Uint8Array;

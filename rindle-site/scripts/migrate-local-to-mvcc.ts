@@ -68,18 +68,39 @@ async function insertRowsInTx(
 function searchDocsToRows(
   docs: readonly SearchDocumentInput[],
   embeddings: ReadonlyMap<string, Uint8Array>,
-): RowObj[] {
-  return docs.map((d) => ({
-    id: d.id,
-    itemKind: d.itemKind,
-    itemId: d.itemId,
-    title: d.title,
-    meta: d.meta,
-    body: d.body,
-    rank: d.rank,
-    contentRevision: d.contentRevision,
-    embedding: embeddings.get(d.id) ?? null,
-  }));
+): { docRows: RowObj[]; metaRows: RowObj[] } {
+  const docRows: RowObj[] = [];
+  const metaRows: RowObj[] = [];
+  for (let i = 0; i < docs.length; i++) {
+    const d = docs[i];
+    const docId = i + 1;
+    docRows.push({
+      docId,
+      id: d.id,
+      itemKind: d.itemKind,
+      itemId: d.itemId,
+      title: d.title,
+      meta: d.meta,
+      body: d.body,
+      rank: d.rank,
+      contentRevision: d.contentRevision,
+      embedding: embeddings.get(d.id) ?? null,
+    });
+    metaRows.push({
+      docId,
+      id: d.id,
+      itemKind: d.itemKind,
+      itemId: d.itemId,
+      title: d.title,
+      subtitle: d.subtitle,
+      date: d.date,
+      timestamp: d.rank,
+      color: d.color,
+      language: d.language,
+      snippetFallback: d.snippetFallback,
+    });
+  }
+  return { docRows, metaRows };
 }
 
 async function main() {
@@ -235,6 +256,8 @@ async function main() {
       buildPostSearchDoc({
         id: String(p.id),
         title: String(p.title ?? ""),
+        date: p.date != null ? String(p.date) : null,
+        color: p.color != null ? String(p.color) : null,
         description: p.description != null ? String(p.description) : "",
         thesis: p.thesis != null ? String(p.thesis) : null,
         tags: p.tags != null ? String(p.tags) : "[]",
@@ -249,6 +272,7 @@ async function main() {
         id: String(t.id),
         body: String(t.body ?? ""),
         createdAt: Number(t.createdAt ?? 0),
+        color: t.color != null ? String(t.color) : null,
         contentRevision: t.contentRevision != null ? String(t.contentRevision) : "",
       }),
     ),
@@ -274,6 +298,7 @@ async function main() {
         id: String(t.id),
         body: String(t.body ?? ""),
         createdAt: Number(t.createdAt ?? 0),
+        color: t.color != null ? String(t.color) : null,
         contentRevision: t.contentRevision != null ? String(t.contentRevision) : "",
       }),
     ),
@@ -295,8 +320,8 @@ async function main() {
 
   console.log("Resolving semantic search embeddings...");
   const allEmbeddings = await computeSearchEmbeddings([...pubSearchDocs, ...privSearchDocs], { skipEmbed });
-  const pubSearchRows = searchDocsToRows(pubSearchDocs, allEmbeddings);
-  const privSearchRows = searchDocsToRows(privSearchDocs, allEmbeddings);
+  const { docRows: pubSearchRows, metaRows: pubMetaRows } = searchDocsToRows(pubSearchDocs, allEmbeddings);
+  const { docRows: privSearchRows, metaRows: privMetaRows } = searchDocsToRows(privSearchDocs, allEmbeddings);
   const pubEmbeddedCount = pubSearchRows.filter((r) => r.embedding !== null).length;
   const privEmbeddedCount = privSearchRows.filter((r) => r.embedding !== null).length;
 
@@ -382,7 +407,8 @@ async function main() {
     const pasteComCols = ["id", "pasteId", "authorId", "authorName", "parentId", "body", "createdAt", "deletedAt", "anchorQuote", "anchorPrefix", "anchorSuffix", "anchorStart"];
     const clusterCols = ["id", "label", "size", "projectionVersion", "createdAt", "updatedAt"];
     const clusterMemCols = ["id", "itemKind", "itemId", "clusterId", "rank", "distance", "title", "preview", "projectionVersion"];
-    const searchDocCols = ["id", "itemKind", "itemId", "title", "meta", "body", "rank", "contentRevision", "embedding"];
+    const searchDocCols = ["docId", "id", "itemKind", "itemId", "title", "meta", "body", "rank", "contentRevision", "embedding"];
+    const searchMetaCols = ["docId", "id", "itemKind", "itemId", "title", "subtitle", "date", "timestamp", "color", "language", "snippetFallback"];
 
     console.log("Writing PUBLIC database (single bulk transaction)...");
     await db.withWriteTransaction(async (tx) => {
@@ -425,6 +451,7 @@ async function main() {
       await insertRowsInTx(tx, "main", "pasteFile", pasteFileCols, pubPasteFiles);
       await insertRowsInTx(tx, "main", "pasteComment", pasteComCols, pubPasteCom);
       await insertRowsInTx(tx, "main", "searchDocument", searchDocCols, pubSearchRows);
+      await insertRowsInTx(tx, "main", "searchMeta", searchMetaCols, pubMetaRows);
     });
 
     console.log("Writing PRIVATE database (single bulk transaction)...");
@@ -464,6 +491,7 @@ async function main() {
       await insertRowsInTx(tx, "priv", "pasteRevision", pasteRevCols, pasteRevisions);
       await insertRowsInTx(tx, "priv", "pasteComment", pasteComCols, privPasteCom);
       await insertRowsInTx(tx, "priv", "searchDocument", searchDocCols, privSearchRows);
+      await insertRowsInTx(tx, "priv", "searchMeta", searchMetaCols, privMetaRows);
     });
 
     console.log("Optimizing Block-Max WAND FTS & compacting IVF vector indexes...");
@@ -517,6 +545,8 @@ async function main() {
     assert.equal(await count(`SELECT COUNT(*) AS n FROM priv.clusterMembership`), clusterMemberships.length);
     assert.equal(await count(`SELECT COUNT(*) AS n FROM main.searchDocument`), pubSearchRows.length);
     assert.equal(await count(`SELECT COUNT(*) AS n FROM priv.searchDocument`), privSearchRows.length);
+    assert.equal(await count(`SELECT COUNT(*) AS n FROM main.searchMeta`), pubMetaRows.length);
+    assert.equal(await count(`SELECT COUNT(*) AS n FROM priv.searchMeta`), privMetaRows.length);
 
     // Smoke-verify FTS index works cold
     if (posts.length > 0) {

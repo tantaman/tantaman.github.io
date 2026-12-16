@@ -103,6 +103,7 @@ export const CONTENT_TABLES = [
 ] as const;
 
 const SEARCH_DOC_COLS = [
+  "docId",
   "id",
   "itemKind",
   "itemId",
@@ -114,7 +115,21 @@ const SEARCH_DOC_COLS = [
   "embedding",
 ] as const;
 
-const SKIPPED_V5_TABLES = new Set(["searchToken", "searchDocument"]);
+const SEARCH_META_COLS = [
+  "docId",
+  "id",
+  "itemKind",
+  "itemId",
+  "title",
+  "subtitle",
+  "date",
+  "timestamp",
+  "color",
+  "language",
+  "snippetFallback",
+] as const;
+
+const SKIPPED_V5_TABLES = new Set(["searchToken", "searchDocument", "searchMeta"]);
 
 function parseSchemaTableColumns(schemaSql: string): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
@@ -307,6 +322,8 @@ function buildSearchDocsForSchema(tables: ReadonlyMap<string, SqlRow[]>): Search
       buildPostSearchDoc({
         id,
         title: String(p.title ?? ""),
+        date: p.date != null ? String(p.date) : null,
+        color: p.color != null ? String(p.color) : null,
         description: p.description != null ? String(p.description) : "",
         thesis: p.thesis != null ? String(p.thesis) : null,
         tags: p.tags != null ? String(p.tags) : "[]",
@@ -324,6 +341,7 @@ function buildSearchDocsForSchema(tables: ReadonlyMap<string, SqlRow[]>): Search
         id: String(t.id),
         body: String(t.body ?? ""),
         createdAt: Number(t.createdAt ?? 0),
+        color: t.color != null ? String(t.color) : null,
         contentRevision: t.contentRevision != null ? String(t.contentRevision) : "",
       }),
     );
@@ -354,18 +372,39 @@ function buildSearchDocsForSchema(tables: ReadonlyMap<string, SqlRow[]>): Search
 function searchDocsToRows(
   docs: readonly SearchDocumentInput[],
   embeddings: ReadonlyMap<string, Uint8Array>,
-): SqlRow[] {
-  return docs.map((d) => ({
-    id: d.id,
-    itemKind: d.itemKind,
-    itemId: d.itemId,
-    title: d.title,
-    meta: d.meta,
-    body: d.body,
-    rank: d.rank,
-    contentRevision: d.contentRevision,
-    embedding: embeddings.get(d.id) ?? null,
-  }));
+): { docRows: SqlRow[]; metaRows: SqlRow[] } {
+  const docRows: SqlRow[] = [];
+  const metaRows: SqlRow[] = [];
+  for (let i = 0; i < docs.length; i++) {
+    const d = docs[i];
+    const docId = i + 1;
+    docRows.push({
+      docId,
+      id: d.id,
+      itemKind: d.itemKind,
+      itemId: d.itemId,
+      title: d.title,
+      meta: d.meta,
+      body: d.body,
+      rank: d.rank,
+      contentRevision: d.contentRevision,
+      embedding: embeddings.get(d.id) ?? null,
+    });
+    metaRows.push({
+      docId,
+      id: d.id,
+      itemKind: d.itemKind,
+      itemId: d.itemId,
+      title: d.title,
+      subtitle: d.subtitle,
+      date: d.date,
+      timestamp: d.rank,
+      color: d.color,
+      language: d.language,
+      snippetFallback: d.snippetFallback,
+    });
+  }
+  return { docRows, metaRows };
 }
 
 async function insertRowsInTx(
@@ -391,6 +430,7 @@ export interface MigrateV5ToV6Options {
   source:
     | { kind: "local"; dir: string; prefix?: string }
     | { kind: "r2"; publicBucket: string; privateBucket: string; prefix?: string };
+  sourceFormatVersion?: 5 | 6;
   outDir: string;
   targetPrefix?: string;
   v5WasmPath?: string;
@@ -414,10 +454,11 @@ export interface MigrateV5ToV6Summary {
 }
 
 export async function migrateV5StoreToV6(opts: MigrateV5ToV6Options): Promise<MigrateV5ToV6Summary> {
+  const sourceFormatVersion = opts.sourceFormatVersion ?? 5;
   const targetPrefix = normalizeStoragePrefix(opts.targetPrefix ?? MVCC_STORAGE_PREFIX);
   const schemaPath = path.resolve(opts.schemaPath ?? "schema/content.sql");
-  const v5WasmPath = resolveV5WasmPath(opts.v5WasmPath);
   const v6WasmPath = path.resolve(opts.v6WasmPath ?? "src/db/wasm/sqlite_mvcc_lib.wasm");
+  const v5WasmPath = sourceFormatVersion === 6 ? v6WasmPath : resolveV5WasmPath(opts.v5WasmPath);
 
   const schemaSql = fs.readFileSync(schemaPath, "utf8");
   const schemaColumns = parseSchemaTableColumns(schemaSql);
@@ -438,18 +479,15 @@ export async function migrateV5StoreToV6(opts: MigrateV5ToV6Options): Promise<Mi
     if (!pubFmt) {
       throw new Error(`No MVCC head file found at ${pubHeadPath}`);
     }
-    if (pubFmt.magic !== "LMCM" || pubFmt.version !== 5) {
+    if (pubFmt.magic !== "LMCM" || pubFmt.version !== sourceFormatVersion) {
       throw new Error(
-        `Expected Format v5 head at ${pubHeadPath}, found magic=${pubFmt.magic} ver=${pubFmt.version}` +
-          (pubFmt.version === MVCC_FORMAT_VERSION
-            ? " (already Format v6 — use `pnpm backfill:embeddings` instead)"
-            : ""),
+        `Expected Format v${sourceFormatVersion} head at ${pubHeadPath}, found magic=${pubFmt.magic} ver=${pubFmt.version}`,
       );
     }
     const privFmt = readMvccHeadFormat(privHeadPath);
-    if (privFmt && (privFmt.magic !== "LMCM" || privFmt.version !== 5)) {
+    if (privFmt && (privFmt.magic !== "LMCM" || privFmt.version !== sourceFormatVersion)) {
       throw new Error(
-        `Expected Format v5 head at ${privHeadPath}, found magic=${privFmt.magic} ver=${privFmt.version}`,
+        `Expected Format v${sourceFormatVersion} head at ${privHeadPath}, found magic=${privFmt.magic} ver=${privFmt.version}`,
       );
     }
     srcAdapter = new FsR2Adapter(opts.source.dir, srcPrefix);
@@ -519,8 +557,8 @@ export async function migrateV5StoreToV6(opts: MigrateV5ToV6Options): Promise<Mi
       skipEmbed: opts.skipEmbed,
       cachePath: opts.cachePath,
     });
-    const pubSearchRows = searchDocsToRows(pubSearchDocs, allEmbeddings);
-    const privSearchRows = searchDocsToRows(privSearchDocs, allEmbeddings);
+    const { docRows: pubSearchRows, metaRows: pubMetaRows } = searchDocsToRows(pubSearchDocs, allEmbeddings);
+    const { docRows: privSearchRows, metaRows: privMetaRows } = searchDocsToRows(privSearchDocs, allEmbeddings);
     const pubEmbedded = pubSearchRows.filter((r) => r.embedding !== null).length;
     const privEmbedded = privSearchRows.filter((r) => r.embedding !== null).length;
 
@@ -557,8 +595,9 @@ export async function migrateV5StoreToV6(opts: MigrateV5ToV6Options): Promise<Mi
       await v6Db.attach("s3://private", "priv");
 
       const searchDocColSet = new Set<string>(SEARCH_DOC_COLS);
+      const searchMetaColSet = new Set<string>(SEARCH_META_COLS);
 
-      console.log("  Bulk-inserting PUBLIC tables + searchDocument...");
+      console.log("  Bulk-inserting PUBLIC tables + searchDocument + searchMeta...");
       await v6Db.withWriteTransaction(async (tx) => {
         for (const table of CONTENT_TABLES) {
           const rows = pubTables.get(table) ?? [];
@@ -567,9 +606,10 @@ export async function migrateV5StoreToV6(opts: MigrateV5ToV6Options): Promise<Mi
           await insertRowsInTx(tx, "main", table, allowedCols, rows);
         }
         await insertRowsInTx(tx, "main", "searchDocument", searchDocColSet, pubSearchRows);
+        await insertRowsInTx(tx, "main", "searchMeta", searchMetaColSet, pubMetaRows);
       });
 
-      console.log("  Bulk-inserting PRIVATE tables + searchDocument...");
+      console.log("  Bulk-inserting PRIVATE tables + searchDocument + searchMeta...");
       await v6Db.withWriteTransaction(async (tx) => {
         for (const table of CONTENT_TABLES) {
           const rows = privTables.get(table) ?? [];
@@ -578,6 +618,7 @@ export async function migrateV5StoreToV6(opts: MigrateV5ToV6Options): Promise<Mi
           await insertRowsInTx(tx, "priv", table, allowedCols, rows);
         }
         await insertRowsInTx(tx, "priv", "searchDocument", searchDocColSet, privSearchRows);
+        await insertRowsInTx(tx, "priv", "searchMeta", searchMetaColSet, privMetaRows);
       });
 
       console.log("  Optimizing Block-Max WAND FTS & compacting IVF vector indexes...");
@@ -632,6 +673,8 @@ export async function migrateV5StoreToV6(opts: MigrateV5ToV6Options): Promise<Mi
 
       assert.equal(await count(`SELECT COUNT(*) AS n FROM main.searchDocument`), pubSearchRows.length);
       assert.equal(await count(`SELECT COUNT(*) AS n FROM priv.searchDocument`), privSearchRows.length);
+      assert.equal(await count(`SELECT COUNT(*) AS n FROM main.searchMeta`), pubMetaRows.length);
+      assert.equal(await count(`SELECT COUNT(*) AS n FROM priv.searchMeta`), privMetaRows.length);
 
       // Zero private leakage invariants in PUBLIC DB
       assert.equal(await count(`SELECT COUNT(*) AS n FROM main.thought WHERE private != 0`), 0, "LEAK: private thought in public DB!");
@@ -726,19 +769,21 @@ async function main() {
   }
 
   const fromR2 = args.includes("--from-r2");
+  const fromV6 = args.includes("--from-v6");
   const fromLocalDir = path.resolve(argValue("--from-local", ".mvcc-r2"));
   const outDir = path.resolve(argValue("--out", ".mvcc-r2"));
   const publicBucket = argValue("--public-bucket", "tantaman-db-public");
   const privateBucket = argValue("--private-bucket", "tantaman-db-private");
   const v5WasmPath = optArgValue("--v5-wasm");
-  const v5Prefix = argValue("--v5-prefix", "");
+  const srcPrefix = argValue("--v5-prefix", fromV6 ? MVCC_STORAGE_PREFIX : "");
   const skipEmbed = args.includes("--no-embed");
   const upload = args.includes("--upload");
 
   await migrateV5StoreToV6({
     source: fromR2
-      ? { kind: "r2", publicBucket, privateBucket, prefix: v5Prefix }
-      : { kind: "local", dir: fromLocalDir, prefix: v5Prefix },
+      ? { kind: "r2", publicBucket, privateBucket, prefix: srcPrefix }
+      : { kind: "local", dir: fromLocalDir, prefix: srcPrefix },
+    sourceFormatVersion: fromV6 ? 6 : 5,
     outDir,
     targetPrefix: MVCC_STORAGE_PREFIX,
     v5WasmPath,

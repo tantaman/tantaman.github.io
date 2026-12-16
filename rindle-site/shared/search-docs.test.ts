@@ -24,9 +24,12 @@ test("buildFtsQuery handles natural language, typeahead prefixes, explicit FTS s
   // Single-char word does not get a broad `a*` prefix expansion
   assert.equal(buildFtsQuery("a"), "a");
 
-  // Natural language adds `(tok OR tok*)` on the trailing word for Porter + prefix matching
+  // Natural language drops common stopwords when informative terms remain and adds `(tok OR tok*)`
+  // on the trailing word for Porter + prefix matching
   assert.equal(buildFtsQuery("xylophone"), "(xylophone OR xylophone*)");
   assert.equal(buildFtsQuery("Distributed Systems"), "distributed (systems OR systems*)");
+  assert.equal(buildFtsQuery("meaning crisis and technology"), "meaning crisis (technology OR technology*)");
+  assert.equal(buildFtsQuery("to be or"), "to be (or OR or*)");
 
   // Deduplicates tokens and caps at 8 terms
   assert.equal(
@@ -92,6 +95,8 @@ test("search document builders and buildEmbeddingText produce clean structured f
   assert.equal(postDoc.id, searchDocId("post", "2026-01-01-test"));
   assert.equal(postDoc.itemKind, "post");
   assert.equal(postDoc.meta, "Range reads over R2 Small reads win software systems craft");
+  assert.equal(postDoc.subtitle, "Range reads over R2");
+  assert.equal(postDoc.snippetFallback, "Range reads over R2");
 
   const embedText = buildEmbeddingText(postDoc);
   assert.match(embedText, /^MVCC Internals — Range reads over R2/);
