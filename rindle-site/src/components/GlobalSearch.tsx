@@ -20,6 +20,10 @@ export function GlobalSearch() {
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
       if (event.key === "Escape" && open && !event.isComposing) {
+        // Let an active pending facet chip (e.g. `tag:`) cancel on first Escape before closing the modal.
+        if (document.querySelector('#site-search-palette-input[data-pending-axis="true"]')) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         close();

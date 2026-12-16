@@ -1,7 +1,23 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import { useNavigate } from "@tanstack/react-router";
 
-import { useSearchResults, type SearchResult } from "./SearchResults.ts";
+import {
+  FacetSearchBar,
+  buildSearchParams,
+  termsToFilters,
+} from "./FacetSearchBar.tsx";
+import {
+  hasActiveSearchFilters,
+  type NormalizedSearchFilters,
+  type SearchAxis,
+  type SearchFilterTerm,
+} from "./Search.queries.ts";
+import {
+  useSearchFacets,
+  useSearchResults,
+  type SearchResult,
+} from "./SearchResults.ts";
 import { SearchQueryBoundary } from "./SearchQueryBoundary.tsx";
 import "./SearchPalette.css";
 
@@ -22,11 +38,30 @@ function SearchPaletteContent({ onClose }: { onClose: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   const fullSearchButton = useRef<HTMLButtonElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const [terms, setTerms] = useState<SearchFilterTerm[]>([]);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [visibleResultCount, setVisibleResultCount] = useState(0);
+  const [barUi, setBarUi] = useState<{ showSuggest: boolean; pendingAxis: SearchAxis | null }>({
+    showSuggest: true,
+    pendingAxis: null,
+  });
   const visibleResultsRef = useRef<readonly SearchResult[]>(NO_RESULTS);
+
+  const { catalog } = useSearchFacets();
+  const activeFilters = useMemo(() => termsToFilters(terms), [terms]);
+  const hasActiveSearch = Boolean(debouncedQuery.trim()) || hasActiveSearchFilters(activeFilters);
+
+  const handleUiStateChange = useCallback(
+    (next: { showSuggest: boolean; pendingAxis: SearchAxis | null }) => {
+      setBarUi((prev) =>
+        prev.showSuggest === next.showSuggest && prev.pendingAxis === next.pendingAxis ? prev : next,
+      );
+    },
+    [],
+  );
 
   useEffect(() => {
     input.current?.focus();
@@ -40,29 +75,45 @@ function SearchPaletteContent({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     setActiveIndex(0);
-  }, [debouncedQuery]);
+  }, [debouncedQuery, terms]);
 
   useEffect(() => {
     setActiveIndex((current) => Math.min(current, Math.max(visibleResultCount - 1, 0)));
   }, [visibleResultCount]);
 
   useEffect(() => {
-    if (!debouncedQuery.trim()) setVisibleResultCount(0);
-  }, [debouncedQuery]);
+    if (!hasActiveSearch) setVisibleResultCount(0);
+  }, [hasActiveSearch]);
 
   useEffect(() => {
     document.querySelector(`#site-search-option-${activeIndex}`)?.scrollIntoView({ block: "nearest" });
   }, [activeIndex]);
 
-  function updateQuery(value: string) {
-    setQuery(value);
+  function handleQueryChange(next: string, immediate = false) {
+    setQuery(next);
     if (timer.current) clearTimeout(timer.current);
-    const next = value.trim();
-    if (!next) {
-      setDebouncedQuery("");
+    const trimmed = next.trim();
+    if (!trimmed || immediate) {
+      setDebouncedQuery(trimmed);
       return;
     }
-    timer.current = setTimeout(() => setDebouncedQuery(next), 150);
+    timer.current = setTimeout(() => setDebouncedQuery(trimmed), 150);
+  }
+
+  function handleTermsChange(nextTerms: SearchFilterTerm[], restoredQuery?: string) {
+    setTerms(nextTerms);
+    if (restoredQuery !== undefined) {
+      if (timer.current) clearTimeout(timer.current);
+      setQuery(restoredQuery);
+      setDebouncedQuery(restoredQuery.trim());
+    }
+  }
+
+  function handleClearAll() {
+    if (timer.current) clearTimeout(timer.current);
+    setTerms([]);
+    setQuery("");
+    setDebouncedQuery("");
   }
 
   function openResult(result: SearchResult) {
@@ -77,19 +128,25 @@ function SearchPaletteContent({ onClose }: { onClose: () => void }) {
   }
 
   function openFullSearch() {
-    const next = query.trim();
+    const params = buildSearchParams(query, terms);
     onClose();
-    void navigate({ to: "/search", search: next ? { q: next } : {} });
+    void navigate({ to: "/search", search: params });
   }
 
-  function handleInputKeyDown(event: React.KeyboardEvent) {
+  function handleUnhandledKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     const visibleResults = visibleResultsRef.current;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((current) => visibleResults.length === 0 ? 0 : (current + 1) % visibleResults.length);
+      setActiveIndex((current) =>
+        visibleResults.length === 0 ? 0 : (current + 1) % visibleResults.length,
+      );
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((current) => visibleResults.length === 0 ? 0 : (current - 1 + visibleResults.length) % visibleResults.length);
+      setActiveIndex((current) =>
+        visibleResults.length === 0
+          ? 0
+          : (current - 1 + visibleResults.length) % visibleResults.length,
+      );
     } else if (event.key === "Home" && visibleResults.length > 0) {
       event.preventDefault();
       setActiveIndex(0);
@@ -100,12 +157,12 @@ function SearchPaletteContent({ onClose }: { onClose: () => void }) {
       event.preventDefault();
       const result = visibleResults[activeIndex];
       if (result) openResult(result);
-      else if (query.trim()) openFullSearch();
+      else if (query.trim() || terms.length > 0) openFullSearch();
     }
   }
 
-  function trapFocus(event: React.KeyboardEvent) {
-    if (event.key !== "Tab") return;
+  function trapFocus(event: KeyboardEvent) {
+    if (event.key !== "Tab" || barUi.showSuggest) return;
     if (event.shiftKey && event.target === input.current) {
       event.preventDefault();
       fullSearchButton.current?.focus();
@@ -116,7 +173,8 @@ function SearchPaletteContent({ onClose }: { onClose: () => void }) {
   }
 
   const waitingForDebounce = query.trim() !== debouncedQuery;
-  if (!debouncedQuery.trim()) visibleResultsRef.current = NO_RESULTS;
+  const showingFacetPicker = barUi.showSuggest || barUi.pendingAxis !== null;
+  if (!hasActiveSearch || showingFacetPicker) visibleResultsRef.current = NO_RESULTS;
 
   return (
     <div
@@ -132,36 +190,61 @@ function SearchPaletteContent({ onClose }: { onClose: () => void }) {
         aria-label="Search the site"
         onKeyDown={trapFocus}
       >
-        <div className="search-palette-input-row">
-          <span aria-hidden="true">⌕</span>
-          <input
-            ref={input}
-            id="site-search-palette-input"
-            type="search"
-            role="combobox"
-            aria-label="Search posts, thoughts, and pastes"
-            aria-controls="site-search-palette-results"
-            aria-expanded="true"
-            aria-autocomplete="list"
-            aria-activedescendant={
-              debouncedQuery.trim() && !waitingForDebounce && visibleResultCount > 0
+        <div className="search-palette-header">
+          <FacetSearchBar
+            terms={terms}
+            query={query}
+            catalog={catalog}
+            onTermsChange={handleTermsChange}
+            onQueryChange={handleQueryChange}
+            onClearAll={handleClearAll}
+            autoFocus
+            inputId="site-search-palette-input"
+            inputRef={input}
+            trailing={<kbd>esc</kbd>}
+            suggestMode="inline"
+            defaultOpen
+            closeOnBlur={false}
+            onUnhandledKeyDown={handleUnhandledKeyDown}
+            onUiStateChange={handleUiStateChange}
+            fallbackAriaControls={!showingFacetPicker ? "site-search-palette-results" : undefined}
+            fallbackAriaActiveDescendant={
+              !showingFacetPicker && hasActiveSearch && !waitingForDebounce && visibleResultCount > 0
                 ? `site-search-option-${activeIndex}`
                 : undefined
             }
-            autoComplete="off"
-            spellCheck="false"
-            maxLength={200}
-            placeholder="Search anything…"
-            value={query}
-            onChange={(event) => updateQuery(event.target.value)}
-            onKeyDown={handleInputKeyDown}
           />
-          <kbd>esc</kbd>
         </div>
 
-        {debouncedQuery.trim() ? (
+        {barUi.showSuggest ? (
+          <PaletteFooter
+            hintSelect
+            fullSearchButton={fullSearchButton}
+            onOpenFullSearch={openFullSearch}
+            showViewAll={false}
+          />
+        ) : barUi.pendingAxis ? (
+          <>
+            <div className="search-palette-results">
+              <div className="search-palette-status" aria-live="polite">
+                <p>
+                  {barUi.pendingAxis === "title"
+                    ? "Type words to match in the title, then press Enter."
+                    : `No matching ${barUi.pendingAxis} values.`}
+                </p>
+              </div>
+            </div>
+            <PaletteFooter
+              hintSelect
+              fullSearchButton={fullSearchButton}
+              onOpenFullSearch={openFullSearch}
+              showViewAll={false}
+            />
+          </>
+        ) : hasActiveSearch ? (
           <ActivePaletteResults
             query={debouncedQuery}
+            filters={activeFilters}
             waitingForDebounce={waitingForDebounce}
             activeIndex={activeIndex}
             setActiveIndex={setActiveIndex}
@@ -191,6 +274,7 @@ function SearchPaletteContent({ onClose }: { onClose: () => void }) {
 
 function ActivePaletteResults({
   query,
+  filters,
   waitingForDebounce,
   activeIndex,
   setActiveIndex,
@@ -201,6 +285,7 @@ function ActivePaletteResults({
   fullSearchButton,
 }: {
   query: string;
+  filters: NormalizedSearchFilters;
   waitingForDebounce: boolean;
   activeIndex: number;
   setActiveIndex: React.Dispatch<React.SetStateAction<number>>;
@@ -210,7 +295,7 @@ function ActivePaletteResults({
   onOpenFullSearch: () => void;
   fullSearchButton: { current: HTMLButtonElement | null };
 }) {
-  const { results, complete, hasMore } = useSearchResults(query, PALETTE_QUERY_LIMIT);
+  const { results, complete, hasMore } = useSearchResults(query, PALETTE_QUERY_LIMIT, filters);
   const visibleResults = useMemo(() => results.slice(0, PALETTE_RESULT_LIMIT), [results]);
   const interactiveResults = waitingForDebounce ? NO_RESULTS : visibleResults;
 
@@ -237,6 +322,28 @@ function ActivePaletteResults({
       fullSearchButton={fullSearchButton}
       showViewAll={hasMore || results.length > PALETTE_RESULT_LIMIT}
     />
+  );
+}
+
+function PaletteFooter({
+  hintSelect = false,
+  fullSearchButton,
+  onOpenFullSearch,
+  showViewAll,
+}: {
+  hintSelect?: boolean;
+  fullSearchButton: { current: HTMLButtonElement | null };
+  onOpenFullSearch: () => void;
+  showViewAll: boolean;
+}) {
+  return (
+    <footer className="search-palette-footer">
+      <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+      <span><kbd>↵</kbd> {hintSelect ? "select" : "open"}</span>
+      <button ref={fullSearchButton} type="button" onClick={onOpenFullSearch}>
+        {showViewAll ? "View all results" : "Full search"}
+      </button>
+    </footer>
   );
 }
 
@@ -303,13 +410,11 @@ function PaletteResultsPanel({
         ))}
       </div>
 
-      <footer className="search-palette-footer">
-        <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
-        <span><kbd>↵</kbd> open</span>
-        <button ref={fullSearchButton} type="button" onClick={onOpenFullSearch}>
-          {showViewAll ? "View all results" : "Full search"}
-        </button>
-      </footer>
+      <PaletteFooter
+        fullSearchButton={fullSearchButton}
+        onOpenFullSearch={onOpenFullSearch}
+        showViewAll={showViewAll}
+      />
     </>
   );
 }
