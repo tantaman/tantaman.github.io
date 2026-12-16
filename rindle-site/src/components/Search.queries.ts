@@ -26,6 +26,32 @@ const RRF_K = 60;
 
 export type SearchMatchMode = "hybrid" | "lexical" | "semantic" | "tag";
 
+export const SEARCH_AXES = ["title", "tag", "concern", "type", "form", "author"] as const;
+export type SearchAxis = (typeof SEARCH_AXES)[number];
+
+export interface SearchFilterTerm {
+  axis: SearchAxis;
+  value: string;
+}
+
+export interface SearchFilters {
+  tags?: readonly string[];
+  concerns?: readonly string[];
+  types?: readonly SearchItemKind[];
+  forms?: readonly string[];
+  authors?: readonly string[];
+  titles?: readonly string[];
+}
+
+export interface NormalizedSearchFilters {
+  tags: string[];
+  concerns: string[];
+  types: SearchItemKind[];
+  forms: string[];
+  authors: string[];
+  titles: string[];
+}
+
 export interface SearchTagOption {
   tag: string;
   label: string;
@@ -34,6 +60,28 @@ export interface SearchTagOption {
   thoughtCount: number;
   facets: Array<"tag" | "concern" | "thought">;
 }
+
+export interface SearchFacetValueOption {
+  value: string;
+  label: string;
+  count: number;
+}
+
+export interface SearchFacetCatalog {
+  tags: SearchTagOption[];
+  concerns: SearchFacetValueOption[];
+  forms: SearchFacetValueOption[];
+  authors: SearchFacetValueOption[];
+  types: SearchFacetValueOption[];
+}
+
+export const EMPTY_FACET_CATALOG: SearchFacetCatalog = {
+  tags: [],
+  concerns: [],
+  forms: [],
+  authors: [],
+  types: [],
+};
 
 export function normalizeSearchTags(raw?: readonly string[]): string[] {
   if (!raw || raw.length === 0) return [];
@@ -46,6 +94,83 @@ export function normalizeSearchTags(raw?: readonly string[]): string[] {
     out.push(clean);
     if (out.length >= 12) break;
   }
+  return out;
+}
+
+function normalizeFacetStrings(raw: readonly string[] | undefined, maxCount: number, maxLen: number): string[] {
+  if (!raw || raw.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const clean = item.trim().toLowerCase();
+    if (!clean || clean.length > maxLen || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+function normalizeTitleTerms(raw: readonly string[] | undefined): string[] {
+  if (!raw || raw.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const clean = item.trim().replace(/\s+/gu, " ");
+    const key = clean.toLowerCase();
+    if (!clean || clean.length > 120 || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+const VALID_ITEM_KINDS = new Set<SearchItemKind>(["post", "thought", "paste"]);
+
+export function normalizeSearchTypes(raw?: readonly string[]): SearchItemKind[] {
+  if (!raw || raw.length === 0) return [];
+  const out: SearchItemKind[] = [];
+  const seen = new Set<SearchItemKind>();
+  for (const item of raw) {
+    const clean = item.trim().toLowerCase() as SearchItemKind;
+    if (!VALID_ITEM_KINDS.has(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function normalizeSearchFilters(raw?: SearchFilters): NormalizedSearchFilters {
+  return {
+    tags: normalizeSearchTags(raw?.tags),
+    concerns: normalizeSearchTags(raw?.concerns),
+    types: normalizeSearchTypes(raw?.types),
+    forms: normalizeFacetStrings(raw?.forms, 8, 32),
+    authors: normalizeFacetStrings(raw?.authors, 8, 64),
+    titles: normalizeTitleTerms(raw?.titles),
+  };
+}
+
+export function hasActiveSearchFilters(filters: NormalizedSearchFilters): boolean {
+  return (
+    filters.tags.length > 0 ||
+    filters.concerns.length > 0 ||
+    filters.types.length > 0 ||
+    filters.forms.length > 0 ||
+    filters.authors.length > 0 ||
+    filters.titles.length > 0
+  );
+}
+
+export function filtersToSearchArgs(filters: NormalizedSearchFilters): Partial<NormalizedSearchFilters> {
+  const out: Partial<NormalizedSearchFilters> = {};
+  if (filters.tags.length > 0) out.tags = filters.tags;
+  if (filters.concerns.length > 0) out.concerns = filters.concerns;
+  if (filters.types.length > 0) out.types = filters.types;
+  if (filters.forms.length > 0) out.forms = filters.forms;
+  if (filters.authors.length > 0) out.authors = filters.authors;
+  if (filters.titles.length > 0) out.titles = filters.titles;
   return out;
 }
 
@@ -108,6 +233,11 @@ export interface SearchPasteRow {
 const searchArgs = z.object({
   search: z.string().max(200),
   tags: z.array(z.string().max(64)).max(12).optional(),
+  concerns: z.array(z.string().max(64)).max(12).optional(),
+  types: z.array(z.enum(["post", "thought", "paste"])).max(3).optional(),
+  forms: z.array(z.string().max(32)).max(8).optional(),
+  authors: z.array(z.string().max(64)).max(8).optional(),
+  titles: z.array(z.string().max(120)).max(8).optional(),
   limit: z.number().int().min(1).max(SEARCH_MAX_LIMIT),
   vectorB64: z.string().max(8192).optional(),
 });
@@ -388,18 +518,42 @@ async function hydrateServerSnippets(
   return out;
 }
 
-async function resolveAllowedDocIdsForTags(
+function matchesAllTitles(title: string, titles: readonly string[]): boolean {
+  if (titles.length === 0) return true;
+  const hay = (title || "").toLowerCase();
+  for (const phrase of titles) {
+    const words = phrase.toLowerCase().split(/\s+/u).filter(Boolean);
+    for (const w of words) {
+      if (!hay.includes(w)) return false;
+    }
+  }
+  return true;
+}
+
+async function resolveAllowedDocIdsForFilters(
   runner: SqlRunner,
-  tags: readonly string[],
+  filters: NormalizedSearchFilters,
   includePriv: boolean,
-): Promise<Set<string>> {
+): Promise<{ constrained: boolean; ids: Set<string> }> {
   const schemas = schemasFor(runner, includePriv);
   let intersection: Set<string> | null = null;
 
-  for (const tag of tags) {
-    const matches = new Set<string>();
+  const intersect = (matches: Set<string>): boolean => {
+    if (intersection === null) {
+      intersection = matches;
+    } else {
+      const next = new Set<string>();
+      for (const id of intersection) {
+        if (matches.has(id)) next.add(id);
+      }
+      intersection = next;
+    }
+    return intersection.size > 0;
+  };
 
-    // Match posts via `post_facet_by_value` index (both subject `tag` and thematic `concern`).
+  // `tag:` filters (AND semantics across post subjects/concerns and thought hashtags).
+  for (const tag of filters.tags) {
+    const matches = new Set<string>();
     for (const facet of ["tag", "concern"] as const) {
       const postRows = await runner.query<{ postId: string }>(
         `SELECT DISTINCT postId FROM main.postFacet WHERE facet = ? AND value = ?`,
@@ -409,8 +563,6 @@ async function resolveAllowedDocIdsForTags(
         if (r.postId) matches.add(`post:${r.postId}`);
       }
     }
-
-    // Match thoughts via `tag_normalized_name` -> `thought_tag_by_tag` across visible schemas.
     for (const s of schemas) {
       const tagRow = await runner.queryOne<{ id: string }>(
         `SELECT id FROM ${s}.tag WHERE normalizedName = ?`,
@@ -425,47 +577,119 @@ async function resolveAllowedDocIdsForTags(
         if (r.thoughtId) matches.add(`thought:${r.thoughtId}`);
       }
     }
-
-    if (intersection === null) {
-      intersection = matches;
-    } else {
-      const next = new Set<string>();
-      for (const id of intersection) {
-        if (matches.has(id)) next.add(id);
-      }
-      intersection = next;
-    }
-    if (intersection.size === 0) return intersection;
+    if (!intersect(matches)) return { constrained: true, ids: new Set() };
   }
 
-  return intersection ?? new Set<string>();
+  // `concern:` filters (AND semantics strictly over `postFacet.facet = 'concern'`).
+  for (const concern of filters.concerns) {
+    const matches = new Set<string>();
+    const postRows = await runner.query<{ postId: string }>(
+      `SELECT DISTINCT postId FROM main.postFacet WHERE facet = 'concern' AND value = ?`,
+      [concern],
+    );
+    for (const r of postRows) {
+      if (r.postId) matches.add(`post:${r.postId}`);
+    }
+    if (!intersect(matches)) return { constrained: true, ids: new Set() };
+  }
+
+  // `form:` filters (OR across selected forms, since each post has one form).
+  if (filters.forms.length > 0) {
+    const matches = new Set<string>();
+    const ph = inPlaceholders(filters.forms.length);
+    const postRows = await runner.query<{ id: string }>(
+      `SELECT id FROM main.post WHERE LOWER(form) IN (${ph})`,
+      filters.forms,
+    );
+    for (const r of postRows) {
+      if (r.id) matches.add(`post:${r.id}`);
+    }
+    if (!intersect(matches)) return { constrained: true, ids: new Set() };
+  }
+
+  // `author:` filters (AND across selected post authors, matching id or displayName).
+  for (const author of filters.authors) {
+    const matches = new Set<string>();
+    const authorRows = await runner.query<{ id: string }>(
+      `SELECT id FROM main.author WHERE LOWER(id) = ? OR LOWER(displayName) = ?`,
+      [author, author],
+    );
+    const authorIds = authorRows.length > 0 ? authorRows.map((a) => a.id) : [author];
+    const ph = inPlaceholders(authorIds.length);
+    const postRows = await runner.query<{ postId: string }>(
+      `SELECT DISTINCT postId FROM main.postAuthor WHERE authorId IN (${ph})`,
+      authorIds,
+    );
+    for (const r of postRows) {
+      if (r.postId) matches.add(`post:${r.postId}`);
+    }
+    if (!intersect(matches)) return { constrained: true, ids: new Set() };
+  }
+
+  return intersection === null
+    ? { constrained: false, ids: new Set() }
+    : { constrained: true, ids: intersection };
 }
 
-async function queryTagOnlyCandidates(
+async function queryFacetOnlyCandidates(
   runner: SqlRunner,
-  allowedDocIds: ReadonlySet<string>,
+  allowedDocIds: ReadonlySet<string> | null,
+  allowedKinds: readonly SearchItemKind[] | null,
+  titles: readonly string[],
   limit: number,
   includePriv: boolean,
-  kindFilter?: SearchItemKind,
 ): Promise<ScoredCandidate[]> {
-  if (allowedDocIds.size === 0) return [];
+  if (allowedDocIds !== null && allowedDocIds.size === 0) return [];
   const schemas = schemasFor(runner, includePriv);
-  const ids = [...allowedDocIds];
   const byId = new Map<string, SearchMetaRow & { schema: DbSchema }>();
 
-  // Batch `IN (...)` lookups in chunks of 120 to stay well within SQL parameter budgets.
-  const BATCH = 120;
-  for (const s of schemas) {
-    for (let i = 0; i < ids.length; i += BATCH) {
-      const slice = ids.slice(i, i + BATCH);
-      const ph = inPlaceholders(slice.length);
-      const kindClause = kindFilter ? ` AND itemKind = ?` : "";
-      const params = kindFilter ? [...slice, kindFilter] : slice;
+  if (allowedDocIds !== null) {
+    const ids = [...allowedDocIds];
+    const BATCH = 120;
+    const kindClause =
+      allowedKinds && allowedKinds.length > 0 ? ` AND itemKind IN (${inPlaceholders(allowedKinds.length)})` : "";
+    for (const s of schemas) {
+      for (let i = 0; i < ids.length; i += BATCH) {
+        const slice = ids.slice(i, i + BATCH);
+        const ph = inPlaceholders(slice.length);
+        const params = allowedKinds && allowedKinds.length > 0 ? [...slice, ...allowedKinds] : slice;
+        const rows = await runner.query<SearchMetaRow>(
+          `SELECT docId, id, itemKind, itemId, title, subtitle, date, timestamp, color, language, snippetFallback
+           FROM ${s}.searchMeta
+           WHERE id IN (${ph})${kindClause}`,
+          params,
+        );
+        for (const m of rows) {
+          if (!matchesAllTitles(m.title, titles)) continue;
+          if (!byId.has(m.id)) {
+            byId.set(m.id, { ...m, docId: Number(m.docId), timestamp: Number(m.timestamp ?? 0), schema: s });
+          }
+        }
+      }
+    }
+  } else {
+    // Pure `type:` and/or `title:` browse directly over compact `searchMeta`.
+    const whereParts: string[] = [];
+    const baseParams: Array<string | number> = [];
+    if (allowedKinds && allowedKinds.length > 0) {
+      whereParts.push(`itemKind IN (${inPlaceholders(allowedKinds.length)})`);
+      baseParams.push(...allowedKinds);
+    }
+    const titleWords = titles.flatMap((phrase) => phrase.toLowerCase().split(/\s+/u).filter(Boolean));
+    for (const word of titleWords) {
+      whereParts.push(`LOWER(title) LIKE ? ESCAPE '\\'`);
+      baseParams.push(likeEscapePattern(word));
+    }
+    const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(" AND ")}` : "";
+    const fetchLimit = limit + 24;
+    for (const s of schemas) {
       const rows = await runner.query<SearchMetaRow>(
         `SELECT docId, id, itemKind, itemId, title, subtitle, date, timestamp, color, language, snippetFallback
          FROM ${s}.searchMeta
-         WHERE id IN (${ph})${kindClause}`,
-        params,
+         ${whereSql}
+         ORDER BY timestamp DESC, docId ASC
+         LIMIT ?`,
+        [...baseParams, fetchLimit],
       );
       for (const m of rows) {
         if (!byId.has(m.id)) {
@@ -475,7 +699,14 @@ async function queryTagOnlyCandidates(
     }
   }
 
+  const pasteIds = [...byId.values()]
+    .filter((r) => r.itemKind === "paste")
+    .map((r) => r.itemId);
+  const superseded = await findSupersededPasteIds(runner, pasteIds, includePriv);
+
+  const matchMode: SearchMatchMode = titles.length > 0 ? "lexical" : "tag";
   return [...byId.values()]
+    .filter((m) => !(m.itemKind === "paste" && superseded.has(m.itemId)))
     .sort((a, b) => b.timestamp - a.timestamp || a.itemId.localeCompare(b.itemId))
     .slice(0, limit + 1)
     .map((m) => ({
@@ -495,15 +726,15 @@ async function queryTagOnlyCandidates(
       vecDist: null,
       snippet: "",
       score: 1,
-      matchMode: "tag" as const,
+      matchMode,
     }));
 }
 
 /**
  * Merge and globally re-rank `main` + optional `priv` search candidates using Reciprocal Rank
  * Fusion (RRF) over global BM25 and cosine distance rankings, dropping superseded pastes and
- * distant vector-only noise. Supports optional multi-tag AND filtering (both tag-only browsing
- * and tag-scoped hybrid FTS+vector search).
+ * distant vector-only noise. Supports structured facet filtering (`tag`, `concern`, `type`,
+ * `form`, `author`, `title`) both standalone and combined with hybrid FTS+vector queries.
  */
 async function collectScoredCandidates(
   runner: SqlRunner,
@@ -512,38 +743,51 @@ async function collectScoredCandidates(
   vectorB64: string | undefined,
   includePriv: boolean,
   kindFilter?: SearchItemKind,
-  rawTags?: readonly string[],
+  rawFilters?: SearchFilters,
 ): Promise<ScoredCandidate[]> {
   const trimmed = rawSearch.trim();
-  const tags = normalizeSearchTags(rawTags);
-  if (!trimmed && tags.length === 0) return [];
+  const filters = normalizeSearchFilters(rawFilters);
+  const hasFilters = hasActiveSearchFilters(filters);
+  if (!trimmed && !hasFilters) return [];
 
-  let allowedDocIds: Set<string> | null = null;
-  if (tags.length > 0) {
-    allowedDocIds = await resolveAllowedDocIdsForTags(runner, tags, includePriv);
-    if (allowedDocIds.size === 0) return [];
-    if (!trimmed) {
-      return queryTagOnlyCandidates(runner, allowedDocIds, limit, includePriv, kindFilter);
-    }
+  // Reconcile fixed kindFilter (e.g. `searchPostsQuery`) with user-selected `type:` facet(s).
+  let allowedKinds: SearchItemKind[] | null = null;
+  if (kindFilter && filters.types.length > 0) {
+    if (!filters.types.includes(kindFilter)) return [];
+    allowedKinds = [kindFilter];
+  } else if (kindFilter) {
+    allowedKinds = [kindFilter];
+  } else if (filters.types.length > 0) {
+    allowedKinds = filters.types;
+  }
+  const allowedKindSet = allowedKinds ? new Set<SearchItemKind>(allowedKinds) : null;
+
+  const docConstraint = await resolveAllowedDocIdsForFilters(runner, filters, includePriv);
+  if (docConstraint.constrained && docConstraint.ids.size === 0) return [];
+  const allowedDocIds = docConstraint.constrained ? docConstraint.ids : null;
+
+  if (!trimmed) {
+    return queryFacetOnlyCandidates(runner, allowedDocIds, allowedKinds, filters.titles, limit, includePriv);
   }
 
   const ftsQuery = buildFtsQuery(trimmed);
   const vecBlob = vectorB64 ? base64ToVector(vectorB64) : null;
 
-  // Widen index-only candidate budget when post-filtering by kind or tags on `searchMeta`.
-  const hasPostFilter = Boolean(kindFilter) || allowedDocIds !== null;
-  const ftsK = hasPostFilter ? Math.min(Math.max(limit * 4, 96), 160) : Math.min(Math.max(limit + 8, 16), 96);
-  const vecK = hasPostFilter ? Math.min(Math.max(limit * 3, 64), 120) : Math.min(Math.max(limit + 4, 14), 64);
+  // Widen index-only candidate budget when post-filtering by facets/kind/title on `searchMeta`.
+  const hasPostFilter = allowedKindSet !== null || allowedDocIds !== null || filters.titles.length > 0;
+  const ftsK = hasPostFilter ? Math.min(Math.max(limit * 4, 120), 200) : Math.min(Math.max(limit + 8, 16), 96);
+  const vecK = hasPostFilter ? Math.min(Math.max(limit * 3, 80), 140) : Math.min(Math.max(limit + 4, 14), 64);
   const perSchemaLimit = hasPostFilter
-    ? Math.min(Math.max(limit * 4, 128), 200)
+    ? Math.min(Math.max(limit * 4, 160), 240)
     : Math.min(Math.max(limit + 8, 20), 96);
   const schemas = schemasFor(runner, includePriv);
+  const singleKind = allowedKinds && allowedKinds.length === 1 ? allowedKinds[0] : undefined;
 
   const byKey = new Map<string, MergedHit>();
   for (const s of schemas) {
     let merged: MergedHit[];
     if (!ftsQuery && !vecBlob) {
-      merged = await queryPunctuationFallback(runner, s, trimmed, perSchemaLimit, kindFilter);
+      merged = await queryPunctuationFallback(runner, s, trimmed, perSchemaLimit, singleKind);
     } else {
       const idxHits = await querySchemaIndexOnly(runner, s, ftsQuery, vecBlob, ftsK, vecK, perSchemaLimit);
       // Pre-prune weak vector-only hits BEFORE reading `searchMeta`!
@@ -553,10 +797,12 @@ async function collectScoredCandidates(
         const hasStrongVec = dist !== null && Number.isFinite(dist) && dist <= MAX_SEMANTIC_ONLY_DISTANCE;
         return hasLex || hasStrongVec;
       });
-      merged = await hydrateMetaForSchema(runner, s, viable, kindFilter);
+      merged = await hydrateMetaForSchema(runner, s, viable, singleKind);
     }
     for (const r of merged) {
+      if (allowedKindSet && !allowedKindSet.has(r.itemKind)) continue;
       if (allowedDocIds && !allowedDocIds.has(r.id)) continue;
+      if (!matchesAllTitles(r.title, filters.titles)) continue;
       if (!byKey.has(r.id)) byKey.set(r.id, r);
     }
   }
@@ -651,6 +897,163 @@ async function collectScoredCandidates(
   return winners;
 }
 
+async function collectFacetCatalog(runner: SqlRunner): Promise<SearchFacetCatalog> {
+  const byTag = new Map<
+    string,
+    {
+      label: string;
+      postIds: Set<string>;
+      thoughtIds: Set<string>;
+      facets: Set<"tag" | "concern" | "thought">;
+    }
+  >();
+  const concernPosts = new Map<string, Set<string>>();
+
+  const ensureTag = (rawTag: string, label?: string) => {
+    const key = rawTag.trim().replace(/^#+/u, "").toLowerCase();
+    if (!key) return null;
+    let entry = byTag.get(key);
+    if (!entry) {
+      entry = {
+        label: (label || key).trim().replace(/^#+/u, "") || key,
+        postIds: new Set(),
+        thoughtIds: new Set(),
+        facets: new Set(),
+      };
+      byTag.set(key, entry);
+    }
+    return entry;
+  };
+
+  const facetRows = await runner.query<{ facet: string; value: string; postId: string }>(
+    `SELECT facet, value, postId
+     FROM main.postFacet
+     WHERE facet IN ('tag', 'concern')`,
+  );
+  for (const row of facetRows) {
+    const entry = ensureTag(row.value);
+    if (!entry) continue;
+    entry.postIds.add(row.postId);
+    if (row.facet === "tag" || row.facet === "concern") {
+      entry.facets.add(row.facet);
+    }
+    if (row.facet === "concern") {
+      const key = row.value.trim().toLowerCase();
+      if (key) {
+        let set = concernPosts.get(key);
+        if (!set) {
+          set = new Set();
+          concernPosts.set(key, set);
+        }
+        set.add(row.postId);
+      }
+    }
+  }
+
+  const schemas = schemasFor(runner, runner.admin);
+  for (const s of schemas) {
+    const tagRows = await runner.query<{ id: string; name: string; normalizedName: string }>(
+      `SELECT id, name, normalizedName FROM ${s}.tag`,
+    );
+    if (tagRows.length === 0) continue;
+    const tagById = new Map(tagRows.map((t) => [t.id, t]));
+    const linkRows = await runner.query<{ tagId: string; thoughtId: string }>(
+      `SELECT tagId, thoughtId FROM ${s}.thoughtTag`,
+    );
+    for (const link of linkRows) {
+      const t = tagById.get(link.tagId);
+      if (!t) continue;
+      const entry = ensureTag(t.normalizedName, t.name);
+      if (!entry) continue;
+      entry.thoughtIds.add(link.thoughtId);
+      entry.facets.add("thought");
+    }
+  }
+
+  const tags: SearchTagOption[] = [];
+  for (const [tag, entry] of byTag.entries()) {
+    const postCount = entry.postIds.size;
+    const thoughtCount = entry.thoughtIds.size;
+    const count = postCount + thoughtCount;
+    if (count === 0) continue;
+    tags.push({
+      tag,
+      label: entry.label,
+      count,
+      postCount,
+      thoughtCount,
+      facets: [...entry.facets],
+    });
+  }
+  tags.sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+
+  const concerns: SearchFacetValueOption[] = [...concernPosts.entries()]
+    .map(([value, ids]) => ({ value, label: value, count: ids.size }))
+    .filter((c) => c.count > 0)
+    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+
+  const formRows = await runner.query<{ form: string; c: number }>(
+    `SELECT LOWER(form) AS form, COUNT(*) AS c
+     FROM main.post
+     WHERE form IS NOT NULL AND form != ''
+     GROUP BY LOWER(form)`,
+  );
+  const forms: SearchFacetValueOption[] = formRows
+    .map((r) => ({ value: r.form, label: r.form, count: Number(r.c) }))
+    .filter((r) => r.value && r.count > 0)
+    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+
+  const authorRows = await runner.query<{ id: string; displayName: string; c: number }>(
+    `SELECT a.id AS id, a.displayName AS displayName, COUNT(DISTINCT pa.postId) AS c
+     FROM main.author a
+     INNER JOIN main.postAuthor pa ON pa.authorId = a.id
+     GROUP BY a.id, a.displayName`,
+  );
+  const authors: SearchFacetValueOption[] = authorRows
+    .map((r) => ({
+      value: r.id.toLowerCase(),
+      label: r.displayName || r.id,
+      count: Number(r.c),
+    }))
+    .filter((r) => r.value && r.count > 0)
+    .sort((a, b) => b.count - a.count || a.value.localeCompare(b.value));
+
+  const typeCounts = new Map<SearchItemKind, number>([
+    ["post", 0],
+    ["thought", 0],
+    ["paste", 0],
+  ]);
+  for (const s of schemas) {
+    const kindRows = await runner.query<{ itemKind: SearchItemKind; c: number }>(
+      `SELECT itemKind, COUNT(*) AS c FROM ${s}.searchMeta GROUP BY itemKind`,
+    );
+    for (const r of kindRows) {
+      if (VALID_ITEM_KINDS.has(r.itemKind)) {
+        typeCounts.set(r.itemKind, (typeCounts.get(r.itemKind) ?? 0) + Number(r.c));
+      }
+    }
+  }
+  const types: SearchFacetValueOption[] = (["post", "thought", "paste"] as const).map((kind) => ({
+    value: kind,
+    label: kind,
+    count: typeCounts.get(kind) ?? 0,
+  }));
+
+  return { tags, concerns, forms, authors, types };
+}
+
+/** Complete facet catalog for `/search` typeahead (`tag`, `concern`, `type`, `form`, `author`). */
+export const searchFacetsQuery = defineSqlQuery({
+  name: "searchFacets",
+  tables: ["postFacet", "tag", "thoughtTag", "post", "author", "postAuthor", "searchMeta"],
+  empty: EMPTY_FACET_CATALOG,
+  parseArgs: (raw) => z.object({ enabled: z.boolean().optional() }).parse(raw),
+  run: async (runner, args) => {
+    if (args.enabled === false) return EMPTY_FACET_CATALOG;
+    return collectFacetCatalog(runner);
+  },
+});
+
 /** Tag catalog across post subjects/concerns (`postFacet`) and thought hashtags (`tag`/`thoughtTag`). */
 export const searchTagsQuery = defineSqlQuery({
   name: "searchTags",
@@ -659,93 +1062,26 @@ export const searchTagsQuery = defineSqlQuery({
   parseArgs: (raw) => z.object({ enabled: z.boolean().optional() }).parse(raw),
   run: async (runner, args) => {
     if (args.enabled === false) return [];
-    const byTag = new Map<
-      string,
-      {
-        label: string;
-        postIds: Set<string>;
-        thoughtIds: Set<string>;
-        facets: Set<"tag" | "concern" | "thought">;
-      }
-    >();
-
-    const ensure = (rawTag: string, label?: string) => {
-      const key = rawTag.trim().replace(/^#+/u, "").toLowerCase();
-      if (!key) return null;
-      let entry = byTag.get(key);
-      if (!entry) {
-        entry = {
-          label: (label || key).trim().replace(/^#+/u, "") || key,
-          postIds: new Set(),
-          thoughtIds: new Set(),
-          facets: new Set(),
-        };
-        byTag.set(key, entry);
-      }
-      return entry;
-    };
-
-    const facetRows = await runner.query<{ facet: string; value: string; postId: string }>(
-      `SELECT facet, value, postId
-       FROM main.postFacet
-       WHERE facet IN ('tag', 'concern')`,
-    );
-    for (const row of facetRows) {
-      const entry = ensure(row.value);
-      if (!entry) continue;
-      entry.postIds.add(row.postId);
-      if (row.facet === "tag" || row.facet === "concern") {
-        entry.facets.add(row.facet);
-      }
-    }
-
-    const schemas = schemasFor(runner, runner.admin);
-    for (const s of schemas) {
-      const tagRows = await runner.query<{ id: string; name: string; normalizedName: string }>(
-        `SELECT id, name, normalizedName FROM ${s}.tag`,
-      );
-      if (tagRows.length === 0) continue;
-      const tagById = new Map(tagRows.map((t) => [t.id, t]));
-      const linkRows = await runner.query<{ tagId: string; thoughtId: string }>(
-        `SELECT tagId, thoughtId FROM ${s}.thoughtTag`,
-      );
-      for (const link of linkRows) {
-        const t = tagById.get(link.tagId);
-        if (!t) continue;
-        const entry = ensure(t.normalizedName, t.name);
-        if (!entry) continue;
-        entry.thoughtIds.add(link.thoughtId);
-        entry.facets.add("thought");
-      }
-    }
-
-    const out: SearchTagOption[] = [];
-    for (const [tag, entry] of byTag.entries()) {
-      const postCount = entry.postIds.size;
-      const thoughtCount = entry.thoughtIds.size;
-      const count = postCount + thoughtCount;
-      if (count === 0) continue;
-      out.push({
-        tag,
-        label: entry.label,
-        count,
-        postCount,
-        thoughtCount,
-        facets: [...entry.facets],
-      });
-    }
-    return out.sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+    return (await collectFacetCatalog(runner)).tags;
   },
 });
 
 /** Unified hybrid search across posts, thoughts, and pastes using index-only scan + `searchMeta`. */
 export const hybridSearchQuery = defineSqlQuery({
   name: "hybridSearch",
-  tables: ["searchDocument", "searchMeta", "postFacet", "tag", "thoughtTag"],
+  tables: ["searchDocument", "searchMeta", "postFacet", "tag", "thoughtTag", "post", "postAuthor"],
   empty: [] as HybridSearchRow[],
   parseArgs: (raw) => searchArgs.parse(raw),
-  run: async (runner, { search, tags, limit, vectorB64 }) => {
-    const candidates = await collectScoredCandidates(runner, search, limit, vectorB64, runner.admin, undefined, tags);
+  run: async (runner, { search, tags, concerns, types, forms, authors, titles, limit, vectorB64 }) => {
+    const candidates = await collectScoredCandidates(
+      runner,
+      search,
+      limit,
+      vectorB64,
+      runner.admin,
+      undefined,
+      { tags, concerns, types, forms, authors, titles },
+    );
     return candidates.map((c) => ({
       kind: c.itemKind,
       id: c.itemId,
@@ -767,11 +1103,19 @@ export const hybridSearchQuery = defineSqlQuery({
 
 export const searchPostsQuery = defineSqlQuery({
   name: "searchPosts",
-  tables: ["searchDocument", "searchMeta", "post", "postFacet"],
+  tables: ["searchDocument", "searchMeta", "post", "postFacet", "postAuthor"],
   empty: [] as SearchPostRow[],
   parseArgs: (raw) => searchArgs.parse(raw),
-  run: async (runner, { search, tags, limit, vectorB64 }) => {
-    const candidates = await collectScoredCandidates(runner, search, limit, vectorB64, false, "post", tags);
+  run: async (runner, { search, tags, concerns, forms, authors, titles, limit, vectorB64 }) => {
+    const candidates = await collectScoredCandidates(
+      runner,
+      search,
+      limit,
+      vectorB64,
+      false,
+      "post",
+      { tags, concerns, forms, authors, titles },
+    );
     if (candidates.length === 0) return [];
     const metaById = await queryMapByIds<PostExtraMeta>(
       runner,
@@ -808,8 +1152,16 @@ export const searchThoughtsQuery = defineSqlQuery({
   tables: ["searchDocument", "searchMeta", "thought", "tag", "thoughtTag"],
   empty: [] as SearchThoughtRow[],
   parseArgs: (raw) => searchArgs.parse(raw),
-  run: async (runner, { search, tags, limit, vectorB64 }) => {
-    const candidates = await collectScoredCandidates(runner, search, limit, vectorB64, runner.admin, "thought", tags);
+  run: async (runner, { search, tags, titles, limit, vectorB64 }) => {
+    const candidates = await collectScoredCandidates(
+      runner,
+      search,
+      limit,
+      vectorB64,
+      runner.admin,
+      "thought",
+      { tags, titles },
+    );
     if (candidates.length === 0) return [];
     const metaById = await queryMapByIds<ThoughtExtraMeta>(
       runner,

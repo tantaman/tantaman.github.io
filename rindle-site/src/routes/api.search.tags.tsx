@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { searchTagsQuery } from "../components/Search.queries.ts";
+import { searchFacetsQuery } from "../components/Search.queries.ts";
 import type { SqlRunner } from "../db/types.ts";
 import { canPublish } from "../../shared/auth.ts";
 
@@ -15,9 +15,9 @@ export const Route = createFileRoute("/api/search/tags")({
 
         const user = await resolveSessionIdentity(request).catch(() => null);
         const admin = canPublish(user ?? undefined);
-        const bound = searchTagsQuery({});
+        const bound = searchFacetsQuery({});
 
-        const tags = await withServerRead(
+        const catalog = await withServerRead(
           (db) => {
             const runner: SqlRunner = {
               query: (sql, params) => db.query(sql, params),
@@ -32,7 +32,7 @@ export const Route = createFileRoute("/api/search/tags")({
         );
 
         return Response.json(
-          { ok: true, tags },
+          { ok: true, tags: catalog.tags, catalog },
           {
             status: 200,
             headers: {

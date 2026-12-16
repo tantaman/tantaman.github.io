@@ -11,17 +11,22 @@ import { useSqlQuery, useSsrSeed } from "../db/react.tsx";
 import { formatDate } from "../lib/format.ts";
 import { pasteDate } from "../lib/paste.ts";
 import {
-  fetchSearchTags,
+  fetchSearchFacets,
   fetchServerSearch,
+  getCachedSearchFacets,
   getCachedSearchResponse,
-  getCachedSearchTags,
 } from "../lib/search-api.ts";
 import { formatThoughtTime, thoughtEpochMs } from "../lib/thoughts.ts";
 import {
+  EMPTY_FACET_CATALOG,
+  filtersToSearchArgs,
+  hasActiveSearchFilters,
   hybridSearchQuery,
-  normalizeSearchTags,
-  searchTagsQuery,
+  normalizeSearchFilters,
+  searchFacetsQuery,
   type HybridSearchRow,
+  type SearchFacetCatalog,
+  type SearchFilters,
   type SearchMatchMode,
   type SearchTagOption,
 } from "./Search.queries.ts";
@@ -151,19 +156,23 @@ function toSearchResult(row: HybridSearchRow, terms: readonly string[]): SearchR
 export function useSearchResults(
   query: string,
   limit: number,
-  tags?: readonly string[],
+  rawFilters?: SearchFilters | readonly string[],
 ) {
   const search = query.trim();
-  const normalizedTags = normalizeSearchTags(tags);
-  const tagsKey = normalizedTags.join(",");
-  const activeTags = useMemo(() => normalizedTags, [tagsKey]);
-  const hasIntent = Boolean(search) || activeTags.length > 0;
-  const currentKey = `${limit}:${tagsKey}:${search}`;
+  const filterObj: SearchFilters | undefined = Array.isArray(rawFilters)
+    ? { tags: rawFilters }
+    : (rawFilters as SearchFilters | undefined);
+  const normalized = normalizeSearchFilters(filterObj);
+  const filtersKey = JSON.stringify(filtersToSearchArgs(normalized));
+  const activeFilters = useMemo(() => normalized, [filtersKey]);
+  const filterArgs = useMemo(() => filtersToSearchArgs(activeFilters), [activeFilters]);
+  const hasIntent = Boolean(search) || hasActiveSearchFilters(activeFilters);
+  const currentKey = `${limit}:${filtersKey}:${search}`;
 
   // 1. Synchronous SSR seed (used on SSR + first hydration paint, triggers 0 browser WASM reads).
   const seedArgs = useMemo(
-    () => ({ search, ...(activeTags.length > 0 ? { tags: activeTags } : {}), limit }),
-    [activeTags, limit, search],
+    () => ({ search, ...filterArgs, limit }),
+    [filterArgs, limit, search],
   );
   const ssrSeed = useSsrSeed(hybridSearchQuery, seedArgs);
 
@@ -177,7 +186,7 @@ export function useSearchResults(
     if (typeof window === "undefined" || !hasIntent) {
       return { key: currentKey, rows: [], semantic: false, status: "idle" };
     }
-    const cached = getCachedSearchResponse(search, limit, activeTags);
+    const cached = getCachedSearchResponse(search, limit, activeFilters);
     if (cached) {
       return { key: currentKey, rows: cached.rows, semantic: cached.semantic, status: "complete" };
     }
@@ -189,7 +198,7 @@ export function useSearchResults(
       setApiState({ key: currentKey, rows: [], semantic: false, status: "idle" });
       return;
     }
-    const cached = getCachedSearchResponse(search, limit, activeTags);
+    const cached = getCachedSearchResponse(search, limit, activeFilters);
     if (cached) {
       setApiState({ key: currentKey, rows: cached.rows, semantic: cached.semantic, status: "complete" });
       return;
@@ -201,7 +210,7 @@ export function useSearchResults(
       semantic: prev.semantic,
       status: "loading",
     }));
-    void fetchServerSearch(search, limit, activeTags, controller.signal).then((res) => {
+    void fetchServerSearch(search, limit, activeFilters, controller.signal).then((res) => {
       if (controller.signal.aborted) return;
       if (res) {
         setApiState({ key: currentKey, rows: res.rows, semantic: res.semantic, status: "complete" });
@@ -212,7 +221,7 @@ export function useSearchResults(
     return () => {
       controller.abort();
     };
-  }, [activeTags, currentKey, hasIntent, limit, search]);
+  }, [activeFilters, currentKey, hasIntent, limit, search]);
 
   const isFallback = apiState.key === currentKey && apiState.status === "fallback";
 
@@ -221,9 +230,9 @@ export function useSearchResults(
   const fallbackArgs = useMemo(
     () =>
       isFallback
-        ? { search, ...(activeTags.length > 0 ? { tags: activeTags } : {}), limit }
+        ? { search, ...filterArgs, limit }
         : { search: "", limit: 1 },
-    [activeTags, isFallback, limit, search],
+    [filterArgs, isFallback, limit, search],
   );
   const [fallbackRows, fallbackState] = useSqlQuery(hybridSearchQuery, fallbackArgs);
 
@@ -268,42 +277,48 @@ export function useSearchResults(
 }
 
 /**
- * Load the unified tag catalog for `/search` typeahead.
- * Paints synchronously from SSR seed on initial load, refreshes via `GET /api/search/tags` (~1.5 KiB
+ * Load the unified facet catalog (`tags`, `concerns`, `forms`, `authors`, `types`) for `/search`.
+ * Paints synchronously from SSR seed on initial load, refreshes via `GET /api/search/tags` (~4 KiB
  * JSON, 0 `.cow` pages), and only falls back to browser WASM if both API and SSR seed are absent.
  */
-export function useSearchTags(): { tags: SearchTagOption[]; complete: boolean } {
+export function useSearchFacets(): { catalog: SearchFacetCatalog; complete: boolean } {
   const seedArgs = useMemo(() => ({}), []);
-  const ssrSeed = useSsrSeed(searchTagsQuery, seedArgs);
+  const ssrSeed = useSsrSeed(searchFacetsQuery, seedArgs);
 
   const [apiState, setApiState] = useState<{
-    tags: SearchTagOption[];
+    catalog: SearchFacetCatalog;
     status: "loading" | "complete" | "fallback";
   }>(() => {
     if (typeof window === "undefined") {
-      return { tags: ssrSeed.hasSeed ? ssrSeed.data : [], status: ssrSeed.hasSeed ? "complete" : "loading" };
+      return {
+        catalog: ssrSeed.hasSeed ? ssrSeed.data : EMPTY_FACET_CATALOG,
+        status: ssrSeed.hasSeed ? "complete" : "loading",
+      };
     }
-    const cached = getCachedSearchTags();
-    if (cached) return { tags: cached, status: "complete" };
-    return { tags: ssrSeed.hasSeed ? ssrSeed.data : [], status: "loading" };
+    const cached = getCachedSearchFacets();
+    if (cached) return { catalog: cached, status: "complete" };
+    return {
+      catalog: ssrSeed.hasSeed ? ssrSeed.data : EMPTY_FACET_CATALOG,
+      status: "loading",
+    };
   });
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const cached = getCachedSearchTags();
+    const cached = getCachedSearchFacets();
     if (cached) {
-      setApiState({ tags: cached, status: "complete" });
+      setApiState({ catalog: cached, status: "complete" });
       return;
     }
     const controller = new AbortController();
-    void fetchSearchTags(controller.signal).then((tags) => {
+    void fetchSearchFacets(controller.signal).then((catalog) => {
       if (controller.signal.aborted) return;
-      if (tags) {
-        setApiState({ tags, status: "complete" });
+      if (catalog) {
+        setApiState({ catalog, status: "complete" });
       } else if (ssrSeed.hasSeed) {
-        setApiState({ tags: ssrSeed.data, status: "complete" });
+        setApiState({ catalog: ssrSeed.data, status: "complete" });
       } else {
-        setApiState({ tags: [], status: "fallback" });
+        setApiState({ catalog: EMPTY_FACET_CATALOG, status: "fallback" });
       }
     });
     return () => {
@@ -313,16 +328,21 @@ export function useSearchTags(): { tags: SearchTagOption[]; complete: boolean } 
 
   const isFallback = apiState.status === "fallback";
   const fallbackArgs = useMemo(() => ({ enabled: isFallback }), [isFallback]);
-  const [fallbackTags, fallbackState] = useSqlQuery(searchTagsQuery, fallbackArgs);
+  const [fallbackCatalog, fallbackState] = useSqlQuery(searchFacetsQuery, fallbackArgs);
 
   if (apiState.status === "complete") {
-    return { tags: apiState.tags, complete: true };
+    return { catalog: apiState.catalog, complete: true };
   }
   if (isFallback) {
-    return { tags: fallbackTags, complete: fallbackState.status === "complete" };
+    return { catalog: fallbackCatalog, complete: fallbackState.status === "complete" };
   }
   if (ssrSeed.hasSeed) {
-    return { tags: ssrSeed.data, complete: true };
+    return { catalog: ssrSeed.data, complete: true };
   }
-  return { tags: [], complete: false };
+  return { catalog: EMPTY_FACET_CATALOG, complete: false };
+}
+
+export function useSearchTags(): { tags: SearchTagOption[]; complete: boolean } {
+  const { catalog, complete } = useSearchFacets();
+  return { tags: catalog.tags, complete };
 }

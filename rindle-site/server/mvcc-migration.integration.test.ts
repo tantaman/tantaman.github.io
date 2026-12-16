@@ -23,6 +23,7 @@ import { postsQuery } from "../src/components/PostCard.queries.ts";
 import {
   hybridSearchQuery,
   normalizeSearchTags,
+  searchFacetsQuery,
   searchPastesQuery,
   searchPostsQuery,
   searchTagsQuery,
@@ -864,6 +865,45 @@ test("sqlite-mvcc dual-DB mutations, visibility moves, R2 proxy, capability URLs
         false,
       );
       assert.deepEqual(noneHits, []);
+
+      // Full facet catalog (`searchFacetsQuery`) populates tags, concerns, forms, authors, and types.
+      const catalog = await runQuery(searchFacetsQuery, {}, false);
+      assert.ok(catalog.concerns.some((c) => c.value === "systems" && c.count === 1));
+      assert.ok(catalog.forms.some((f) => f.value === "essay" && f.count >= 1));
+      assert.ok(catalog.types.some((t) => t.value === "post" && t.count >= 2));
+      assert.ok(catalog.types.some((t) => t.value === "thought" && t.count >= 1));
+
+      // `concern:` filter narrows strictly to posts with that concern.
+      const concernHits = await runQuery(
+        hybridSearchQuery,
+        { search: "", concerns: ["systems"], limit: 10 },
+        false,
+      );
+      assert.deepEqual(concernHits.map((h) => h.id), [taggedPostId]);
+
+      // `type:` filter scopes results to thoughts or posts cleanly.
+      const typeThoughtHits = await runQuery(
+        hybridSearchQuery,
+        { search: "", tags: ["software"], types: ["thought"], limit: 10 },
+        false,
+      );
+      assert.deepEqual(typeThoughtHits.map((h) => h.id), [pubThoughtId]);
+
+      // `title:` filter matches title words standalone and combined with facets.
+      const titleHits = await runQuery(
+        hybridSearchQuery,
+        { search: "", titles: ["tagged architecture"], limit: 10 },
+        false,
+      );
+      assert.deepEqual(titleHits.map((h) => h.id), [taggedPostId]);
+      assert.equal(titleHits[0].matchMode, "lexical");
+
+      const formHits = await runQuery(
+        hybridSearchQuery,
+        { search: "", forms: ["essay"], titles: ["tagged"], limit: 10 },
+        false,
+      );
+      assert.deepEqual(formHits.map((h) => h.id), [taggedPostId]);
     });
   } finally {
     resetServerDb();

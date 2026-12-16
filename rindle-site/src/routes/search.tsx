@@ -3,17 +3,25 @@ import type { KeyboardEvent } from "react";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 
 import {
+  SEARCH_AXES,
   SEARCH_MAX_LIMIT,
   SEARCH_PAGE_SIZE,
+  filtersToSearchArgs,
+  hasActiveSearchFilters,
   hybridSearchQuery,
+  normalizeSearchFilters,
   normalizeSearchTags,
-  searchTagsQuery,
-  type SearchTagOption,
+  normalizeSearchTypes,
+  searchFacetsQuery,
+  type NormalizedSearchFilters,
+  type SearchAxis,
+  type SearchFacetCatalog,
+  type SearchFilterTerm,
 } from "../components/Search.queries.ts";
 import { SearchQueryBoundary } from "../components/SearchQueryBoundary.tsx";
 import {
+  useSearchFacets,
   useSearchResults,
-  useSearchTags,
   type SearchResult,
 } from "../components/SearchResults.ts";
 import { db } from "../db/tanstack.ts";
@@ -21,60 +29,277 @@ import { db } from "../db/tanstack.ts";
 interface SearchParams {
   q?: string;
   tags?: string;
+  concern?: string;
+  type?: string;
+  form?: string;
+  author?: string;
+  title?: string;
 }
 
-const MAX_TAG_SUGGESTIONS = 12;
-const POPULAR_TAG_COUNT = 10;
-const INLINE_TAG_RE = /(?:^|\s)#([a-zA-Z0-9_-]*)$/u;
+type SuggestionItem =
+  | { kind: "axis"; axis: SearchAxis; label: string; hint: string }
+  | { kind: "value"; axis: SearchAxis; value: string; label: string; hint: string }
+  | { kind: "query"; value: string; label: string; hint: string };
 
-function parseTagsParam(raw: unknown): string[] {
-  if (typeof raw === "string") return normalizeSearchTags(raw.split(","));
+const MAX_TERMS = 10;
+const MAX_SUGGESTIONS = 10;
+
+const AXIS_HINT: Record<SearchAxis, string> = {
+  title: "words in the title",
+  tag: "a subject or #hashtag",
+  concern: "a thematic concern",
+  type: "post, thought, or paste",
+  form: "essay, story, meditation…",
+  author: "who wrote the post",
+};
+
+const AXIS_PLACEHOLDER: Record<SearchAxis, string> = {
+  title: "words in the title…",
+  tag: "which tag…",
+  concern: "which concern…",
+  type: "which type…",
+  form: "which form…",
+  author: "whose posts…",
+};
+
+function parseCsvList(raw: unknown): string[] {
+  if (typeof raw === "string") return raw.split(",").map((s) => s.trim()).filter(Boolean);
   if (Array.isArray(raw)) {
-    return normalizeSearchTags(raw.filter((item): item is string => typeof item === "string"));
+    return raw.filter((s): s is string => typeof s === "string").map((s) => s.trim()).filter(Boolean);
   }
   return [];
 }
 
-function buildSearchParams(q: string, tags: readonly string[]): SearchParams {
-  const trimmed = q.trim();
-  const normalized = normalizeSearchTags(tags);
-  const out: SearchParams = {};
-  if (trimmed) out.q = trimmed;
-  if (normalized.length > 0) out.tags = normalized.join(",");
+function parseTitleList(raw: unknown): string[] {
+  if (typeof raw === "string") {
+    return raw.split("|").map((s) => s.trim()).filter(Boolean);
+  }
+  if (Array.isArray(raw)) {
+    return raw.filter((s): s is string => typeof s === "string").map((s) => s.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+function parseFiltersFromSearch(search: SearchParams): NormalizedSearchFilters {
+  return normalizeSearchFilters({
+    tags: parseCsvList(search.tags),
+    concerns: parseCsvList(search.concern),
+    types: normalizeSearchTypes(parseCsvList(search.type)),
+    forms: parseCsvList(search.form),
+    authors: parseCsvList(search.author),
+    titles: parseTitleList(search.title),
+  });
+}
+
+function filtersToTerms(filters: NormalizedSearchFilters): SearchFilterTerm[] {
+  const out: SearchFilterTerm[] = [];
+  for (const v of filters.titles) out.push({ axis: "title", value: v });
+  for (const v of filters.tags) out.push({ axis: "tag", value: v });
+  for (const v of filters.concerns) out.push({ axis: "concern", value: v });
+  for (const v of filters.types) out.push({ axis: "type", value: v });
+  for (const v of filters.forms) out.push({ axis: "form", value: v });
+  for (const v of filters.authors) out.push({ axis: "author", value: v });
   return out;
 }
 
-function filterTagOptions(
-  allTags: readonly SearchTagOption[],
-  rawNeedle: string,
-  selected: ReadonlySet<string>,
-): SearchTagOption[] {
-  const needle = rawNeedle.trim().replace(/^#+/u, "").toLowerCase();
-  const available = allTags.filter((opt) => !selected.has(opt.tag));
-  if (!needle) {
-    const descriptive = available.filter((opt) => opt.tag.length > 1);
-    const shorthand = available.filter((opt) => opt.tag.length <= 1);
-    return [...descriptive, ...shorthand].slice(0, MAX_TAG_SUGGESTIONS);
+function termsToFilters(terms: readonly SearchFilterTerm[]): NormalizedSearchFilters {
+  const tags: string[] = [];
+  const concerns: string[] = [];
+  const types: string[] = [];
+  const forms: string[] = [];
+  const authors: string[] = [];
+  const titles: string[] = [];
+  for (const term of terms) {
+    if (term.axis === "tag") tags.push(term.value);
+    else if (term.axis === "concern") concerns.push(term.value);
+    else if (term.axis === "type") types.push(term.value);
+    else if (term.axis === "form") forms.push(term.value);
+    else if (term.axis === "author") authors.push(term.value);
+    else if (term.axis === "title") titles.push(term.value);
+  }
+  return normalizeSearchFilters({
+    tags,
+    concerns,
+    types: normalizeSearchTypes(types),
+    forms,
+    authors,
+    titles,
+  });
+}
+
+function buildSearchParams(q: string, terms: readonly SearchFilterTerm[]): SearchParams {
+  const trimmed = q.trim();
+  const f = termsToFilters(terms);
+  const out: SearchParams = {};
+  if (trimmed) out.q = trimmed;
+  if (f.tags.length > 0) out.tags = f.tags.join(",");
+  if (f.concerns.length > 0) out.concern = f.concerns.join(",");
+  if (f.types.length > 0) out.type = f.types.join(",");
+  if (f.forms.length > 0) out.form = f.forms.join(",");
+  if (f.authors.length > 0) out.author = f.authors.join(",");
+  if (f.titles.length > 0) out.title = f.titles.join("|");
+  return out;
+}
+
+function termsEqual(a: readonly SearchFilterTerm[], b: readonly SearchFilterTerm[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((item, idx) => item.axis === b[idx].axis && item.value === b[idx].value);
+}
+
+function displayTermValue(term: SearchFilterTerm, catalog: SearchFacetCatalog): string {
+  if (term.axis === "author") {
+    return catalog.authors.find((a) => a.value === term.value)?.label ?? term.value;
+  }
+  return term.value;
+}
+
+function pluralCount(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+function buildSuggestions(
+  pendingAxis: SearchAxis | null,
+  rawInput: string,
+  catalog: SearchFacetCatalog,
+  existingTerms: readonly SearchFilterTerm[],
+): SuggestionItem[] {
+  const trimmed = rawInput.trim();
+  const needle = trimmed.replace(/^#+/u, "").toLowerCase();
+
+  if (!pendingAxis) {
+    const matchingAxes = SEARCH_AXES.filter((axis) => !needle || axis.includes(needle));
+    const orderedAxes = [
+      ...matchingAxes.filter((axis) => axis.startsWith(needle)),
+      ...matchingAxes.filter((axis) => !axis.startsWith(needle)),
+    ];
+    if (needle && orderedAxes.length === 0) {
+      // Free-text phrase that doesn't match any facet name: let live results show unobstructed.
+      return [];
+    }
+    const items: SuggestionItem[] = orderedAxes.map((axis) => ({
+      kind: "axis",
+      axis,
+      label: `${axis}:`,
+      hint: AXIS_HINT[axis],
+    }));
+    if (trimmed) {
+      items.push({
+        kind: "query",
+        value: trimmed,
+        label: `search “${trimmed}”`,
+        hint: "full-text + semantic",
+      });
+    }
+    return items.slice(0, MAX_SUGGESTIONS);
   }
 
-  const prefix: SearchTagOption[] = [];
-  const contains: SearchTagOption[] = [];
-  for (const opt of available) {
-    if (opt.tag.startsWith(needle)) {
-      prefix.push(opt);
-    } else if (opt.tag.includes(needle)) {
-      contains.push(opt);
+  const used = new Set(
+    existingTerms
+      .filter((t) => t.axis === pendingAxis)
+      .map((t) => t.value.toLowerCase()),
+  );
+
+  const rankMatch = <T,>(
+    list: readonly T[],
+    getKeys: (item: T) => string[],
+  ): T[] => {
+    if (!needle) return [...list];
+    const prefix: T[] = [];
+    const contains: T[] = [];
+    for (const item of list) {
+      const keys = getKeys(item).map((k) => k.toLowerCase());
+      if (keys.some((k) => k.startsWith(needle))) prefix.push(item);
+      else if (keys.some((k) => k.includes(needle))) contains.push(item);
+    }
+    return [...prefix, ...contains];
+  };
+
+  switch (pendingAxis) {
+    case "tag": {
+      const available = catalog.tags.filter((t) => !used.has(t.tag));
+      const pool = needle
+        ? rankMatch(available, (t) => [t.tag, t.label])
+        : [
+            ...available.filter((t) => t.tag.length > 1),
+            ...available.filter((t) => t.tag.length <= 1),
+          ];
+      return pool.slice(0, MAX_SUGGESTIONS).map((opt) => ({
+        kind: "value",
+        axis: "tag",
+        value: opt.tag,
+        label: opt.label,
+        hint:
+          opt.postCount > 0 && opt.thoughtCount > 0
+            ? pluralCount(opt.count, "item", "items")
+            : opt.postCount > 0
+              ? pluralCount(opt.postCount, "post", "posts")
+              : pluralCount(opt.thoughtCount, "thought", "thoughts"),
+      }));
+    }
+    case "concern": {
+      const available = catalog.concerns.filter((c) => !used.has(c.value));
+      return rankMatch(available, (c) => [c.value, c.label])
+        .slice(0, MAX_SUGGESTIONS)
+        .map((opt) => ({
+          kind: "value",
+          axis: "concern",
+          value: opt.value,
+          label: opt.label,
+          hint: pluralCount(opt.count, "post", "posts"),
+        }));
+    }
+    case "type": {
+      const available = catalog.types.filter((t) => !used.has(t.value));
+      return rankMatch(available, (t) => [t.value, t.label])
+        .slice(0, MAX_SUGGESTIONS)
+        .map((opt) => ({
+          kind: "value",
+          axis: "type",
+          value: opt.value,
+          label: opt.label,
+          hint: pluralCount(opt.count, "item", "items"),
+        }));
+    }
+    case "form": {
+      const available = catalog.forms.filter((f) => !used.has(f.value));
+      return rankMatch(available, (f) => [f.value, f.label])
+        .slice(0, MAX_SUGGESTIONS)
+        .map((opt) => ({
+          kind: "value",
+          axis: "form",
+          value: opt.value,
+          label: opt.label,
+          hint: pluralCount(opt.count, "post", "posts"),
+        }));
+    }
+    case "author": {
+      const available = catalog.authors.filter((a) => !used.has(a.value));
+      return rankMatch(available, (a) => [a.value, a.label])
+        .slice(0, MAX_SUGGESTIONS)
+        .map((opt) => ({
+          kind: "value",
+          axis: "author",
+          value: opt.value,
+          label: opt.label,
+          hint: pluralCount(opt.count, "post", "posts"),
+        }));
+    }
+    case "title": {
+      if (!trimmed) return [];
+      return [
+        {
+          kind: "value",
+          axis: "title",
+          value: trimmed.slice(0, 120),
+          label: `contains “${trimmed.slice(0, 120)}”`,
+          hint: "title",
+        },
+      ];
     }
   }
-  return [...prefix, ...contains].slice(0, MAX_TAG_SUGGESTIONS);
 }
 
-function facetLabel(facet: "tag" | "concern" | "thought"): string {
-  if (facet === "tag") return "subject";
-  return facet;
-}
-
-function HighlightedTagLabel({ label, needle }: { label: string; needle: string }) {
+function HighlightedLabel({ label, needle }: { label: string; needle: string }) {
   const clean = needle.trim().replace(/^#+/u, "").toLowerCase();
   if (!clean) return <>{label}</>;
   const idx = label.toLowerCase().indexOf(clean);
@@ -91,29 +316,39 @@ function HighlightedTagLabel({ label, needle }: { label: string; needle: string 
 export const Route = createFileRoute("/search")({
   validateSearch: (raw: Record<string, unknown>): SearchParams => {
     const q = typeof raw.q === "string" && raw.q.length <= 200 ? raw.q : undefined;
-    const tags = parseTagsParam(raw.tags);
+    const tags = normalizeSearchTags(parseCsvList(raw.tags));
+    const concern = normalizeSearchTags(parseCsvList(raw.concern));
+    const type = normalizeSearchTypes(parseCsvList(raw.type));
+    const form = parseCsvList(raw.form).map((s) => s.toLowerCase()).slice(0, 8);
+    const author = parseCsvList(raw.author).map((s) => s.toLowerCase()).slice(0, 8);
+    const title = parseTitleList(raw.title).slice(0, 8);
     return {
       ...(q ? { q } : {}),
       ...(tags.length > 0 ? { tags: tags.join(",") } : {}),
+      ...(concern.length > 0 ? { concern: concern.join(",") } : {}),
+      ...(type.length > 0 ? { type: type.join(",") } : {}),
+      ...(form.length > 0 ? { form: form.join(",") } : {}),
+      ...(author.length > 0 ? { author: author.join(",") } : {}),
+      ...(title.length > 0 ? { title: title.join("|") } : {}),
     };
   },
   loaderDeps: ({ search }) => ({
     search: search.q ?? "",
-    tags: parseTagsParam(search.tags),
+    filters: parseFiltersFromSearch(search),
   }),
   loader: db.loader({
-    // Seed direct requests for first paint; live typeahead is driven by useSearchResults/useSearchTags.
+    // Seed direct requests for first paint; live typeahead is driven by useSearchResults/useSearchFacets.
     ssr: ({ deps }) => {
       const search = typeof deps.search === "string" ? deps.search.trim() : "";
-      const tags = Array.isArray(deps.tags) ? normalizeSearchTags(deps.tags) : [];
-      const queries: Array<ReturnType<typeof searchTagsQuery> | ReturnType<typeof hybridSearchQuery>> = [
-        searchTagsQuery({}),
-      ];
-      if (search || tags.length > 0) {
+      const filters = normalizeSearchFilters(deps.filters);
+      const queries: Array<
+        ReturnType<typeof searchFacetsQuery> | ReturnType<typeof hybridSearchQuery>
+      > = [searchFacetsQuery({})];
+      if (search || hasActiveSearchFilters(filters)) {
         queries.push(
           hybridSearchQuery({
             search,
-            ...(tags.length > 0 ? { tags } : {}),
+            ...filtersToSearchArgs(filters),
             limit: SEARCH_PAGE_SIZE,
           }),
         );
@@ -124,7 +359,7 @@ export const Route = createFileRoute("/search")({
   head: () => ({
     meta: [
       { title: "Search — Tantaman" },
-      { name: "description", content: "Search posts, thoughts, and shared pastes by text, meaning, or tags." },
+      { name: "description", content: "Search posts, thoughts, and shared pastes by text, meaning, or facets." },
     ],
   }),
   component: SearchRoute,
@@ -159,397 +394,394 @@ function ResultLink({ result }: { result: SearchResult }) {
   return <Link to="/paste/$id" params={{ id: result.id }}>{content}</Link>;
 }
 
-function TagSuggestionsMenu({
-  id,
-  options,
-  needle,
-  activeIndex,
-  onHover,
-  onSelect,
-  emptyText,
-}: {
-  id: string;
-  options: readonly SearchTagOption[];
-  needle: string;
-  activeIndex: number;
-  onHover: (index: number) => void;
-  onSelect: (tag: string) => void;
-  emptyText: string;
-}) {
-  return (
-    <ul id={id} className="site-search-tag-menu" role="listbox">
-      {options.length === 0 ? (
-        <li className="site-search-tag-menu-empty" role="option" aria-selected={false}>
-          {emptyText}
-        </li>
-      ) : (
-        options.map((opt, index) => (
-          <li
-            key={opt.tag}
-            id={`${id}-opt-${opt.tag}`}
-            role="option"
-            aria-selected={index === activeIndex}
-            className={`site-search-tag-option${index === activeIndex ? " is-active" : ""}`}
-            onMouseEnter={() => onHover(index)}
-            onMouseDown={(event) => {
-              event.preventDefault();
-              onSelect(opt.tag);
-            }}
-          >
-            <span className="site-search-tag-name">
-              <span className="site-search-tag-hash" aria-hidden="true">#</span>
-              <HighlightedTagLabel label={opt.label} needle={needle} />
-            </span>
-            <span className="site-search-tag-meta">
-              <span className="site-search-tag-facets">
-                {opt.facets.map((facet) => (
-                  <span key={facet} className={`site-search-tag-facet facet-${facet}`}>
-                    {facetLabel(facet)}
-                  </span>
-                ))}
-              </span>
-              <span className="site-search-tag-count">{opt.count}</span>
-            </span>
-          </li>
-        ))
-      )}
-    </ul>
-  );
-}
-
 function SearchPage() {
   const routeSearch = Route.useSearch();
   const navigate = useNavigate({ from: "/search" });
-  const initialTags = useMemo(() => parseTagsParam(routeSearch.tags), [routeSearch.tags]);
+  const routeTerms = useMemo(
+    () => filtersToTerms(parseFiltersFromSearch(routeSearch)),
+    [
+      routeSearch.tags,
+      routeSearch.concern,
+      routeSearch.type,
+      routeSearch.form,
+      routeSearch.author,
+      routeSearch.title,
+    ],
+  );
+  const initialHasIntent = Boolean(routeSearch.q?.trim()) || routeTerms.length > 0;
 
-  const [query, setQuery] = useState(routeSearch.q ?? "");
+  const [terms, setTerms] = useState<SearchFilterTerm[]>(routeTerms);
+  const [pendingAxis, setPendingAxis] = useState<SearchAxis | null>(null);
+  const [inputValue, setInputValue] = useState(routeSearch.q ?? "");
   const [debouncedQuery, setDebouncedQuery] = useState(routeSearch.q ?? "");
-  const [selectedTags, setSelectedTags] = useState<string[]>(initialTags);
+  const [stashedQuery, setStashedQuery] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
   const [limit, setLimit] = useState(SEARCH_PAGE_SIZE);
 
-  // Dedicated tag filter typeahead state
-  const [tagInput, setTagInput] = useState("");
-  const [tagMenuOpen, setTagMenuOpen] = useState(false);
-  const [tagActiveIndex, setTagActiveIndex] = useState(0);
-
-  // Inline `#tag` typeahead inside the main search input
-  const [inlineDismissedToken, setInlineDismissedToken] = useState<string | null>(null);
-  const [inlineActiveIndex, setInlineActiveIndex] = useState(0);
-
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const tagInputRef = useRef<HTMLInputElement>(null);
-  const tagMenuId = useId();
-  const inlineMenuId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const menuId = useId();
 
-  const { tags: allTags } = useSearchTags();
-  const selectedTagSet = useMemo(() => new Set(selectedTags), [selectedTags]);
+  const { catalog } = useSearchFacets();
 
-  const tagSuggestions = useMemo(
-    () => filterTagOptions(allTags, tagInput, selectedTagSet),
-    [allTags, selectedTagSet, tagInput],
+  const suggestions = useMemo(
+    () => buildSuggestions(pendingAxis, inputValue, catalog, terms),
+    [catalog, inputValue, pendingAxis, terms],
   );
 
-  const inlineMatch = useMemo(() => {
-    const m = INLINE_TAG_RE.exec(query);
-    if (!m) return null;
-    return { full: m[0], needle: m[1] ?? "" };
-  }, [query]);
-
-  const inlineOpen =
-    Boolean(inlineMatch) &&
-    inlineDismissedToken !== inlineMatch?.full &&
-    allTags.length > 0;
-
-  const inlineSuggestions = useMemo(
-    () => (inlineMatch ? filterTagOptions(allTags, inlineMatch.needle, selectedTagSet) : []),
-    [allTags, inlineMatch, selectedTagSet],
-  );
-
-  const popularTags = useMemo(
-    () => allTags.filter((opt) => opt.tag.length > 1).slice(0, POPULAR_TAG_COUNT),
-    [allTags],
-  );
+  const activeFilters = useMemo(() => termsToFilters(terms), [terms]);
 
   useEffect(() => () => {
     if (timer.current) clearTimeout(timer.current);
   }, []);
 
+  // Sync external URL changes (browser back/forward or links to `/search?...`).
   useEffect(() => {
     const nextQ = routeSearch.q ?? "";
-    const nextTags = parseTagsParam(routeSearch.tags);
-    const sameQ = nextQ === query;
-    const sameTags =
-      nextTags.length === selectedTags.length &&
-      nextTags.every((t, i) => t === selectedTags[i]);
-    if (sameQ && sameTags) return;
+    const sameQ = nextQ === debouncedQuery && (pendingAxis !== null || nextQ === inputValue.trim());
+    const sameTerms = termsEqual(routeTerms, terms);
+    if (sameQ && sameTerms) return;
     if (timer.current) clearTimeout(timer.current);
-    setQuery(nextQ);
+    setTerms(routeTerms);
+    setPendingAxis(null);
+    setStashedQuery(null);
+    setInputValue(nextQ);
     setDebouncedQuery(nextQ);
-    setSelectedTags(nextTags);
     setLimit(SEARCH_PAGE_SIZE);
-  }, [routeSearch.q, routeSearch.tags]);
+  }, [
+    routeSearch.q,
+    routeSearch.tags,
+    routeSearch.concern,
+    routeSearch.type,
+    routeSearch.form,
+    routeSearch.author,
+    routeSearch.title,
+  ]);
 
   useEffect(() => {
-    setTagActiveIndex(0);
-  }, [tagInput, tagSuggestions.length]);
+    setActiveIndex(0);
+  }, [pendingAxis, inputValue]);
 
   useEffect(() => {
-    setInlineActiveIndex(0);
-    if (!inlineMatch) setInlineDismissedToken(null);
-  }, [inlineMatch?.full, inlineSuggestions.length]);
+    if (!open) return;
+    listRef.current?.querySelector(`[aria-selected="true"]`)?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, open]);
 
-  function syncUrl(nextQuery: string, nextTags: readonly string[]) {
-    void navigate({ search: buildSearchParams(nextQuery, nextTags), replace: true });
+  function syncUrl(nextQuery: string, nextTerms: readonly SearchFilterTerm[]) {
+    void navigate({ search: buildSearchParams(nextQuery, nextTerms), replace: true });
   }
 
-  function updateQuery(value: string) {
-    setQuery(value);
-    setLimit(SEARCH_PAGE_SIZE);
+  function scheduleQueryUpdate(value: string, currentTerms: readonly SearchFilterTerm[]) {
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
-      const next = value.trim();
-      setDebouncedQuery(next);
-      syncUrl(next, selectedTags);
+      const trimmed = value.trim();
+      setDebouncedQuery(trimmed);
+      syncUrl(trimmed, currentTerms);
     }, 220);
   }
 
-  function commitTags(nextTags: string[], nextQueryOverride?: string) {
-    const normalized = normalizeSearchTags(nextTags);
-    setSelectedTags(normalized);
+  function activateAxis(axis: SearchAxis, initialVal = "") {
+    if (!pendingAxis && inputValue.trim()) {
+      setStashedQuery(inputValue);
+    }
+    setPendingAxis(axis);
+    setInputValue(initialVal);
+    setOpen(true);
+    setActiveIndex(0);
+    inputRef.current?.focus();
+  }
+
+  function exitPendingAxis() {
+    const restored = stashedQuery ?? "";
+    setPendingAxis(null);
+    setStashedQuery(null);
+    setInputValue(restored);
+    setActiveIndex(0);
+  }
+
+  function commitTerm(term: SearchFilterTerm) {
+    const duplicate = terms.some(
+      (t) => t.axis === term.axis && t.value.toLowerCase() === term.value.toLowerCase(),
+    );
+    const nextTerms = duplicate ? terms : terms.length >= MAX_TERMS ? terms : [...terms, term];
+    const restored = stashedQuery ?? "";
+    setTerms(nextTerms);
+    setPendingAxis(null);
+    setStashedQuery(null);
+    setInputValue(restored);
+    setDebouncedQuery(restored.trim());
     setLimit(SEARCH_PAGE_SIZE);
-    if (nextQueryOverride !== undefined) {
-      if (timer.current) clearTimeout(timer.current);
-      const trimmed = nextQueryOverride.trim();
-      setQuery(nextQueryOverride);
-      setDebouncedQuery(trimmed);
-      syncUrl(trimmed, normalized);
-    } else {
-      syncUrl(debouncedQuery, normalized);
+    setActiveIndex(0);
+    setOpen(false);
+    syncUrl(restored, nextTerms);
+    inputRef.current?.focus();
+  }
+
+  function removeTerm(index: number) {
+    const nextTerms = terms.filter((_, idx) => idx !== index);
+    setTerms(nextTerms);
+    setLimit(SEARCH_PAGE_SIZE);
+    syncUrl(debouncedQuery, nextTerms);
+    inputRef.current?.focus();
+  }
+
+  function clearAll() {
+    if (timer.current) clearTimeout(timer.current);
+    setTerms([]);
+    setPendingAxis(null);
+    setStashedQuery(null);
+    setInputValue("");
+    setDebouncedQuery("");
+    setLimit(SEARCH_PAGE_SIZE);
+    setOpen(false);
+    syncUrl("", []);
+    inputRef.current?.focus();
+  }
+
+  function handleSelectSuggestion(item: SuggestionItem) {
+    if (item.kind === "axis") {
+      setPendingAxis(item.axis);
+      setInputValue("");
+      setOpen(true);
+      setActiveIndex(0);
+      inputRef.current?.focus();
+      return;
     }
-  }
-
-  function addTagFromBar(tag: string) {
-    if (!tag || selectedTagSet.has(tag)) return;
-    commitTags([...selectedTags, tag]);
-    setTagInput("");
-    setTagActiveIndex(0);
-    setTagMenuOpen(false);
-  }
-
-  function pickPopularTag(tag: string) {
-    if (!tag || selectedTagSet.has(tag)) return;
-    commitTags([...selectedTags, tag]);
-  }
-
-  function addTagFromInline(tag: string) {
-    if (!tag) return;
-    const stripped = query.replace(INLINE_TAG_RE, "").trimEnd();
-    const nextQuery = stripped ? `${stripped} ` : "";
-    const nextTags = selectedTagSet.has(tag) ? selectedTags : [...selectedTags, tag];
-    setInlineDismissedToken(null);
-    commitTags(nextTags, nextQuery);
-    searchInputRef.current?.focus();
-  }
-
-  function removeTag(tag: string) {
-    commitTags(selectedTags.filter((item) => item !== tag));
-  }
-
-  function clearAllTags() {
-    commitTags([]);
-    setTagInput("");
-  }
-
-  function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (!inlineOpen) return;
-    if (event.key === "ArrowDown") {
-      if (inlineSuggestions.length === 0) return;
-      event.preventDefault();
-      setInlineActiveIndex((idx) => (idx + 1) % inlineSuggestions.length);
-    } else if (event.key === "ArrowUp") {
-      if (inlineSuggestions.length === 0) return;
-      event.preventDefault();
-      setInlineActiveIndex((idx) => (idx - 1 + inlineSuggestions.length) % inlineSuggestions.length);
-    } else if ((event.key === "Enter" || event.key === "Tab") && inlineSuggestions.length > 0) {
-      event.preventDefault();
-      const pick = inlineSuggestions[inlineActiveIndex] ?? inlineSuggestions[0];
-      if (pick) addTagFromInline(pick.tag);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      if (inlineMatch) setInlineDismissedToken(inlineMatch.full);
+    if (item.kind === "value") {
+      commitTerm({ axis: item.axis, value: item.value });
+      return;
     }
+    if (timer.current) clearTimeout(timer.current);
+    setInputValue(item.value);
+    setDebouncedQuery(item.value.trim());
+    setLimit(SEARCH_PAGE_SIZE);
+    setOpen(false);
+    syncUrl(item.value, terms);
   }
 
-  function handleTagInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      setTagMenuOpen(true);
-      if (tagSuggestions.length > 0) {
-        setTagActiveIndex((idx) => (idx + 1) % tagSuggestions.length);
+  function handleInputChange(next: string) {
+    setOpen(true);
+
+    if (!pendingAxis) {
+      // Typing `#...` at the start of the bar snaps straight into `tag:` facet completion.
+      if (next.startsWith("#")) {
+        setPendingAxis("tag");
+        setInputValue(next.slice(1));
+        setActiveIndex(0);
+        return;
       }
-    } else if (event.key === "ArrowUp") {
-      event.preventDefault();
-      setTagMenuOpen(true);
-      if (tagSuggestions.length > 0) {
-        setTagActiveIndex((idx) => (idx - 1 + tagSuggestions.length) % tagSuggestions.length);
+      // Typing `tag:`, `concern:`, `type:`, `form:`, `author:`, `title:` enters that facet immediately.
+      const colon = next.indexOf(":");
+      if (colon > 0) {
+        const prefix = next.slice(0, colon).trim().toLowerCase() as SearchAxis;
+        if (SEARCH_AXES.includes(prefix)) {
+          setPendingAxis(prefix);
+          setInputValue(next.slice(colon + 1).trimStart());
+          setActiveIndex(0);
+          return;
+        }
       }
-    } else if (event.key === "Enter" || (event.key === "Tab" && tagInput.trim().length > 0)) {
-      if (tagMenuOpen && tagSuggestions.length > 0) {
+      setInputValue(next);
+      setLimit(SEARCH_PAGE_SIZE);
+      scheduleQueryUpdate(next, terms);
+      return;
+    }
+
+    setInputValue(next);
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!open) {
+        setOpen(true);
+        return;
+      }
+      if (suggestions.length > 0) {
+        setActiveIndex((idx) =>
+          (idx + (event.key === "ArrowDown" ? 1 : suggestions.length - 1)) % suggestions.length,
+        );
+      }
+      return;
+    }
+
+    if (event.key === "Enter" || (event.key === "Tab" && open && suggestions.length > 0)) {
+      if (open && suggestions[activeIndex]) {
         event.preventDefault();
-        const pick = tagSuggestions[tagActiveIndex] ?? tagSuggestions[0];
-        if (pick) addTagFromBar(pick.tag);
+        handleSelectSuggestion(suggestions[activeIndex]);
+        return;
       }
-    } else if (event.key === "Escape") {
-      setTagMenuOpen(false);
-    } else if (event.key === "Backspace" && !tagInput && selectedTags.length > 0) {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        if (pendingAxis === "title" && inputValue.trim()) {
+          commitTerm({ axis: "title", value: inputValue.trim().slice(0, 120) });
+          return;
+        }
+        if (!pendingAxis) {
+          if (timer.current) clearTimeout(timer.current);
+          const trimmed = inputValue.trim();
+          setDebouncedQuery(trimmed);
+          setOpen(false);
+          syncUrl(trimmed, terms);
+        }
+      }
+      return;
+    }
+
+    if (event.key === "Escape") {
       event.preventDefault();
-      removeTag(selectedTags[selectedTags.length - 1]);
+      if (open) {
+        setOpen(false);
+      } else if (pendingAxis) {
+        exitPendingAxis();
+      }
+      return;
+    }
+
+    if (event.key === "Backspace" && !inputValue) {
+      if (pendingAxis) {
+        event.preventDefault();
+        exitPendingAxis();
+      } else if (terms.length > 0) {
+        event.preventDefault();
+        removeTerm(terms.length - 1);
+      }
     }
   }
 
-  const hasActiveSearch = Boolean(debouncedQuery.trim()) || selectedTags.length > 0;
-  const activeInlineOption = inlineOpen ? inlineSuggestions[inlineActiveIndex] : undefined;
-  const activeTagOption = tagMenuOpen ? tagSuggestions[tagActiveIndex] : undefined;
+  const hasActiveSearch = Boolean(debouncedQuery.trim()) || hasActiveSearchFilters(activeFilters);
+  const showSuggest = open && suggestions.length > 0;
+  const activeOption = showSuggest ? suggestions[activeIndex] : undefined;
 
   return (
     <section className="site-search-page">
       <header>
         <p className="site-search-kicker">hybrid index</p>
         <h1>Find anything.</h1>
-        <p>Posts, thoughts, and shared pastes—full-text BM25, semantic vector search, and tag filtering in SQLite.</p>
+        <p>Posts, thoughts, and shared pastes—full-text BM25, semantic vectors, and structured facets in SQLite.</p>
       </header>
 
-      <div className="site-search-box-wrap">
-        <div className="site-search-box">
-          <span aria-hidden="true">⌕</span>
-          <input
-            ref={searchInputRef}
-            type="search"
-            value={query}
-            onChange={(event) => updateQuery(event.target.value)}
-            onKeyDown={handleSearchKeyDown}
-            placeholder="Search ideas, phrases, #tags, code…"
-            aria-label="Search posts, thoughts, and pastes"
-            aria-expanded={inlineOpen}
-            aria-controls={inlineOpen ? inlineMenuId : undefined}
-            aria-activedescendant={
-              activeInlineOption ? `${inlineMenuId}-opt-${activeInlineOption.tag}` : undefined
+      <div className={`site-search-bar${showSuggest ? " is-open" : ""}`}>
+        <div
+          className="site-search-box"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              event.preventDefault();
+              inputRef.current?.focus();
+              setOpen(true);
             }
-            autoFocus
+          }}
+        >
+          {terms.map((term, index) => (
+            <span key={`${term.axis}:${term.value}`} className="site-search-token">
+              <span className="site-search-token-axis">{term.axis}</span>
+              <span className="site-search-token-val">{displayTermValue(term, catalog)}</span>
+              <button
+                type="button"
+                aria-label={`Remove ${term.axis} ${term.value}`}
+                onClick={() => removeTerm(index)}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+
+          {pendingAxis ? (
+            <span className="site-search-token pending">
+              <span className="site-search-token-axis">{pendingAxis}</span>
+            </span>
+          ) : null}
+
+          <input
+            ref={inputRef}
+            type="text"
+            value={inputValue}
+            onChange={(event) => handleInputChange(event.target.value)}
+            onFocus={() => setOpen(true)}
+            onBlur={() => setOpen(false)}
+            onKeyDown={handleKeyDown}
+            placeholder={
+              pendingAxis
+                ? AXIS_PLACEHOLDER[pendingAxis]
+                : terms.length > 0
+                  ? "Add another facet, or search text…"
+                  : "Search posts & thoughts, or pick a facet…"
+            }
+            aria-label="Search posts, thoughts, and pastes"
+            role="combobox"
+            aria-expanded={showSuggest}
+            aria-controls={showSuggest ? menuId : undefined}
+            aria-autocomplete="list"
+            aria-activedescendant={activeOption ? `${menuId}-${activeIndex}` : undefined}
+            autoFocus={!initialHasIntent}
           />
-          {query ? <button type="button" onClick={() => updateQuery("")} aria-label="Clear search">×</button> : null}
         </div>
 
-        {inlineOpen ? (
-          <TagSuggestionsMenu
-            id={inlineMenuId}
-            options={inlineSuggestions}
-            needle={inlineMatch?.needle ?? ""}
-            activeIndex={inlineActiveIndex}
-            onHover={setInlineActiveIndex}
-            onSelect={addTagFromInline}
-            emptyText={`No tags matching “#${inlineMatch?.needle ?? ""}”`}
-          />
+        {showSuggest ? (
+          <ul
+            ref={listRef}
+            id={menuId}
+            className="site-search-suggest"
+            role="listbox"
+            aria-label={pendingAxis ? `${pendingAxis} values` : "Search facets"}
+          >
+            {suggestions.map((item, index) => (
+              <li
+                key={item.kind === "axis" ? `axis:${item.axis}` : item.kind === "value" ? `${item.axis}:${item.value}` : `q:${item.value}`}
+                id={`${menuId}-${index}`}
+                role="option"
+                aria-selected={index === activeIndex}
+                onMouseMove={() => setActiveIndex(index)}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => handleSelectSuggestion(item)}
+              >
+                <span className="site-search-suggest-label">
+                  {item.kind === "value" && pendingAxis !== "title" ? (
+                    <HighlightedLabel label={item.label} needle={inputValue} />
+                  ) : (
+                    item.label
+                  )}
+                </span>
+                <span className="site-search-suggest-hint">{item.hint}</span>
+              </li>
+            ))}
+          </ul>
         ) : null}
       </div>
 
-      <div className="site-search-tags-wrap">
-        <div className="site-search-tags">
-          <span className="site-search-tags-icon" aria-hidden="true">#</span>
-          <div className="site-search-tags-flow">
-            {selectedTags.map((tag) => (
-              <span key={tag} className="site-search-tag-chip">
-                <span className="site-search-tag-chip-hash" aria-hidden="true">#</span>
-                {tag}
-                <button
-                  type="button"
-                  onClick={() => removeTag(tag)}
-                  aria-label={`Remove tag ${tag}`}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-            <input
-              ref={tagInputRef}
-              type="text"
-              className="site-search-tag-input"
-              value={tagInput}
-              onChange={(event) => {
-                setTagInput(event.target.value);
-                setTagMenuOpen(true);
-              }}
-              onFocus={() => setTagMenuOpen(true)}
-              onBlur={() => setTagMenuOpen(false)}
-              onKeyDown={handleTagInputKeyDown}
-              placeholder={selectedTags.length > 0 ? "Add another tag…" : "Filter by tag…"}
-              aria-label="Filter results by tag"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={tagMenuOpen}
-              aria-controls={tagMenuOpen ? tagMenuId : undefined}
-              aria-activedescendant={
-                activeTagOption ? `${tagMenuId}-opt-${activeTagOption.tag}` : undefined
-              }
-            />
-          </div>
-          {selectedTags.length > 1 ? (
-            <button
-              type="button"
-              className="site-search-tags-clear"
-              onClick={clearAllTags}
-            >
-              clear
-            </button>
-          ) : null}
-        </div>
-
-        {tagMenuOpen ? (
-          <TagSuggestionsMenu
-            id={tagMenuId}
-            options={tagSuggestions}
-            needle={tagInput}
-            activeIndex={tagActiveIndex}
-            onHover={setTagActiveIndex}
-            onSelect={addTagFromBar}
-            emptyText={
-              tagInput.trim()
-                ? `No tags matching “${tagInput.trim().replace(/^#+/u, "")}”`
-                : "All tags selected"
-            }
-          />
+      <div className="site-search-axes" aria-label="Search by facet">
+        {SEARCH_AXES.map((axis) => (
+          <button
+            key={axis}
+            type="button"
+            className={`site-search-axis${axis === pendingAxis ? " current" : ""}`}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => activateAxis(axis)}
+          >
+            {axis}:
+          </button>
+        ))}
+        {terms.length > 0 || inputValue.trim() || pendingAxis ? (
+          <button type="button" className="site-search-axis clear" onClick={clearAll}>
+            clear
+          </button>
         ) : null}
       </div>
 
       {hasActiveSearch ? (
         <ActiveSearchPageResults
           query={debouncedQuery}
-          tags={selectedTags}
+          filters={activeFilters}
+          terms={terms}
           limit={limit}
           onLoadMore={() => setLimit((value) => Math.min(value + SEARCH_PAGE_SIZE, SEARCH_MAX_LIMIT))}
         />
       ) : (
-        <>
-          <div className="site-search-status" aria-live="polite">
-            Start typing to search, or pick a #tag.
-          </div>
-          {popularTags.length > 0 ? (
-            <div className="site-search-popular" aria-label="Popular tags">
-              {popularTags.map((opt) => (
-                <button
-                  key={opt.tag}
-                  type="button"
-                  className="site-search-popular-pill"
-                  onClick={() => pickPopularTag(opt.tag)}
-                >
-                  <span>#{opt.label}</span>
-                  <span className="site-search-popular-count">{opt.count}</span>
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </>
+        <div className="site-search-status" aria-live="polite">
+          Start typing to search, or pick a facet above.
+        </div>
       )}
     </section>
   );
@@ -557,36 +789,33 @@ function SearchPage() {
 
 function ActiveSearchPageResults({
   query,
-  tags,
+  filters,
+  terms,
   limit,
   onLoadMore,
 }: {
   query: string;
-  tags: readonly string[];
+  filters: NormalizedSearchFilters;
+  terms: readonly SearchFilterTerm[];
   limit: number;
   onLoadMore: () => void;
 }) {
-  const { results, complete, semanticActive, hasMore } = useSearchResults(query, limit, tags);
-  const tagSuffix = tags.length > 0 ? ` · ${tags.map((t) => `#${t}`).join(" ")}` : "";
+  const { results, complete, semanticActive, hasMore } = useSearchResults(query, limit, filters);
+  const facetSummary =
+    terms.length > 0 ? ` · ${terms.map((t) => `${t.axis}:${t.value}`).join(" ")}` : "";
 
   return (
     <>
       <div className="site-search-status" aria-live="polite">
         {!complete
           ? "Searching…"
-          : `${results.length}${hasMore ? "+" : ""} match${results.length === 1 ? "" : "es"}${tagSuffix}${semanticActive ? " · hybrid" : ""}`}
+          : `${results.length}${hasMore ? "+" : ""} match${results.length === 1 ? "" : "es"}${facetSummary}${semanticActive ? " · hybrid" : ""}`}
       </div>
 
       {results.length === 0 && complete ? (
         <div className="site-search-empty">
           <span aria-hidden="true">∅</span>
-          <p>
-            {tags.length > 0 && query.trim()
-              ? `No matches for “${query.trim()}” tagged ${tags.map((t) => `#${t}`).join(" + ")}.`
-              : tags.length > 0
-                ? `No posts or thoughts tagged ${tags.map((t) => `#${t}`).join(" + ")}.`
-                : "No matching posts, thoughts, or pastes."}
-          </p>
+          <p>No matching posts, thoughts, or pastes.</p>
         </div>
       ) : (
         <div className="site-search-results">

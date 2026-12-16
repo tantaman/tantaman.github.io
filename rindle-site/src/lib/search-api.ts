@@ -1,10 +1,14 @@
 // Browser client for the Worker `/api/search` and `/api/search/tags` endpoints (hybrid BM25 +
-// IVF vector search and tag catalog on the warm Cloudflare Worker isolate — 0 `.cow` page fetches
+// IVF vector search and facet catalog on the warm Cloudflare Worker isolate — 0 `.cow` page fetches
 // in the browser).
 
 import {
-  normalizeSearchTags,
+  filtersToSearchArgs,
+  hasActiveSearchFilters,
+  normalizeSearchFilters,
   type HybridSearchRow,
+  type SearchFacetCatalog,
+  type SearchFilters,
   type SearchTagOption,
 } from "../components/Search.queries.ts";
 
@@ -15,7 +19,7 @@ export interface SearchApiResult {
 
 const MAX_CACHE_ENTRIES = 64;
 const CACHE_TTL_MS = 30_000;
-const TAGS_CACHE_TTL_MS = 60_000;
+const FACETS_CACHE_TTL_MS = 60_000;
 
 interface CacheEntry {
   result: SearchApiResult;
@@ -25,25 +29,36 @@ interface CacheEntry {
 const cache = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<SearchApiResult | null>>();
 
-let tagsCache: { tags: SearchTagOption[]; expiresAt: number } | null = null;
-let tagsInflight: Promise<SearchTagOption[] | null> | null = null;
+let facetsCache: { catalog: SearchFacetCatalog; expiresAt: number } | null = null;
+let facetsInflight: Promise<SearchFacetCatalog | null> | null = null;
 
-function cacheKey(query: string, limit: number, tags: readonly string[] = []): string {
-  const normalizedTags = [...normalizeSearchTags(tags)].sort().join(",");
-  return `${limit}:${normalizedTags}:${query.trim().toLowerCase()}`;
+function serializeFiltersKey(rawFilters?: SearchFilters): string {
+  const f = normalizeSearchFilters(rawFilters);
+  return [
+    [...f.tags].sort().join(","),
+    [...f.concerns].sort().join(","),
+    [...f.types].sort().join(","),
+    [...f.forms].sort().join(","),
+    [...f.authors].sort().join(","),
+    [...f.titles].map((t) => t.toLowerCase()).sort().join("|"),
+  ].join(";");
+}
+
+function cacheKey(query: string, limit: number, filters?: SearchFilters): string {
+  return `${limit}:${serializeFiltersKey(filters)}:${query.trim().toLowerCase()}`;
 }
 
 export function clearSearchApiCache(): void {
   cache.clear();
-  tagsCache = null;
+  facetsCache = null;
 }
 
 export function getCachedSearchResponse(
   query: string,
   limit: number,
-  tags: readonly string[] = [],
+  filters?: SearchFilters,
 ): SearchApiResult | undefined {
-  const key = cacheKey(query, limit, tags);
+  const key = cacheKey(query, limit, filters);
   const hit = cache.get(key);
   if (!hit) return undefined;
   if (hit.expiresAt <= Date.now()) {
@@ -56,23 +71,23 @@ export function getCachedSearchResponse(
 }
 
 /**
- * Execute hybrid FTS + vector (and/or tag-filtered) search on the Cloudflare Worker (`/api/search`).
+ * Execute hybrid FTS + vector (and/or facet-filtered) search on the Cloudflare Worker (`/api/search`).
  * Returns `null` on network/server failure so callers can fall back to local browser WASM search.
  */
 export async function fetchServerSearch(
   query: string,
   limit: number,
-  tags: readonly string[] = [],
+  rawFilters?: SearchFilters,
   signal?: AbortSignal,
 ): Promise<SearchApiResult | null> {
   const trimmed = query.trim();
-  const normalizedTags = normalizeSearchTags(tags);
-  if (!trimmed && normalizedTags.length === 0) return { rows: [], semantic: false };
+  const filters = normalizeSearchFilters(rawFilters);
+  if (!trimmed && !hasActiveSearchFilters(filters)) return { rows: [], semantic: false };
 
-  const cached = getCachedSearchResponse(trimmed, limit, normalizedTags);
+  const cached = getCachedSearchResponse(trimmed, limit, filters);
   if (cached) return cached;
 
-  const key = cacheKey(trimmed, limit, normalizedTags);
+  const key = cacheKey(trimmed, limit, filters);
   const existing = inflight.get(key);
   if (existing) return existing;
 
@@ -84,7 +99,7 @@ export async function fetchServerSearch(
         credentials: "same-origin",
         body: JSON.stringify({
           query: trimmed,
-          ...(normalizedTags.length > 0 ? { tags: normalizedTags } : {}),
+          ...filtersToSearchArgs(filters),
           limit,
         }),
         signal,
@@ -117,25 +132,25 @@ export async function fetchServerSearch(
   return work;
 }
 
-export function getCachedSearchTags(): SearchTagOption[] | undefined {
-  if (!tagsCache) return undefined;
-  if (tagsCache.expiresAt <= Date.now()) {
-    tagsCache = null;
+export function getCachedSearchFacets(): SearchFacetCatalog | undefined {
+  if (!facetsCache) return undefined;
+  if (facetsCache.expiresAt <= Date.now()) {
+    facetsCache = null;
     return undefined;
   }
-  return tagsCache.tags;
+  return facetsCache.catalog;
 }
 
 /**
- * Fetch the unified tag catalog (post subjects/concerns + thought tags) from `/api/search/tags`.
- * Returns `null` on network/server failure so callers can fall back to SSR seed or local WASM.
+ * Fetch the unified search facet catalog (`tags`, `concerns`, `forms`, `authors`, `types`)
+ * from `/api/search/tags`. Returns `null` on failure so callers can fall back to SSR seed or WASM.
  */
-export async function fetchSearchTags(signal?: AbortSignal): Promise<SearchTagOption[] | null> {
-  const cached = getCachedSearchTags();
+export async function fetchSearchFacets(signal?: AbortSignal): Promise<SearchFacetCatalog | null> {
+  const cached = getCachedSearchFacets();
   if (cached) return cached;
-  if (tagsInflight) return tagsInflight;
+  if (facetsInflight) return facetsInflight;
 
-  const work = (async (): Promise<SearchTagOption[] | null> => {
+  const work = (async (): Promise<SearchFacetCatalog | null> => {
     try {
       const res = await fetch("/api/search/tags", {
         method: "GET",
@@ -143,17 +158,36 @@ export async function fetchSearchTags(signal?: AbortSignal): Promise<SearchTagOp
         signal,
       });
       if (!res.ok) return null;
-      const data = (await res.json()) as { ok?: boolean; tags?: SearchTagOption[] };
-      if (!data.ok || !Array.isArray(data.tags)) return null;
-      tagsCache = { tags: data.tags, expiresAt: Date.now() + TAGS_CACHE_TTL_MS };
-      return data.tags;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        catalog?: SearchFacetCatalog;
+        tags?: SearchTagOption[];
+      };
+      if (!data.ok) return null;
+      const catalog: SearchFacetCatalog | null = data.catalog
+        ? data.catalog
+        : Array.isArray(data.tags)
+          ? { tags: data.tags, concerns: [], forms: [], authors: [], types: [] }
+          : null;
+      if (!catalog) return null;
+      facetsCache = { catalog, expiresAt: Date.now() + FACETS_CACHE_TTL_MS };
+      return catalog;
     } catch {
       return null;
     } finally {
-      tagsInflight = null;
+      facetsInflight = null;
     }
   })();
 
-  tagsInflight = work;
+  facetsInflight = work;
   return work;
+}
+
+export function getCachedSearchTags(): SearchTagOption[] | undefined {
+  return getCachedSearchFacets()?.tags;
+}
+
+export async function fetchSearchTags(signal?: AbortSignal): Promise<SearchTagOption[] | null> {
+  const catalog = await fetchSearchFacets(signal);
+  return catalog ? catalog.tags : null;
 }

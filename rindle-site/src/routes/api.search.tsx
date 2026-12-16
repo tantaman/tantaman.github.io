@@ -3,9 +3,13 @@ import { createFileRoute } from "@tanstack/react-router";
 import {
   SEARCH_MAX_LIMIT,
   SEARCH_PAGE_SIZE,
+  filtersToSearchArgs,
+  hasActiveSearchFilters,
   hybridSearchQuery,
-  normalizeSearchTags,
+  normalizeSearchFilters,
+  normalizeSearchTypes,
   type HybridSearchRow,
+  type SearchFilters,
 } from "../components/Search.queries.ts";
 import type { SqlRunner } from "../db/types.ts";
 import { vectorToBase64 } from "../../shared/search-docs.ts";
@@ -13,12 +17,12 @@ import { canPublish } from "../../shared/auth.ts";
 
 const MAX_QUERY_LEN = 200;
 
-function parseTagsInput(raw: unknown): string[] {
+function parseStringList(raw: unknown, splitComma = true): string[] {
   if (Array.isArray(raw)) {
-    return normalizeSearchTags(raw.filter((item): item is string => typeof item === "string"));
+    return raw.filter((item): item is string => typeof item === "string");
   }
   if (typeof raw === "string") {
-    return normalizeSearchTags(raw.split(","));
+    return splitComma ? raw.split(",") : [raw];
   }
   return [];
 }
@@ -26,17 +30,17 @@ function parseTagsInput(raw: unknown): string[] {
 async function handleSearchRequest(
   request: Request,
   rawQuery: string,
-  rawTags: unknown,
+  rawFilters: SearchFilters,
   rawLimit: unknown,
 ): Promise<Response> {
   const query = rawQuery.trim();
-  const tags = parseTagsInput(rawTags);
+  const filters = normalizeSearchFilters(rawFilters);
   const parsedLimit = Number(rawLimit);
   const limit = Number.isFinite(parsedLimit)
     ? Math.max(1, Math.min(Math.trunc(parsedLimit), SEARCH_MAX_LIMIT))
     : SEARCH_PAGE_SIZE;
 
-  if ((!query && tags.length === 0) || query.length > MAX_QUERY_LEN) {
+  if ((!query && !hasActiveSearchFilters(filters)) || query.length > MAX_QUERY_LEN) {
     return Response.json(
       { ok: true, semantic: false, rows: [] as HybridSearchRow[] },
       { status: 200, headers: { "Cache-Control": "no-store" } },
@@ -50,7 +54,7 @@ async function handleSearchRequest(
   ]);
 
   // Run session check and query embedding in parallel on the Worker isolate.
-  // Skip AI embeddings for tag-only or 1-character queries.
+  // Skip AI embeddings for facet-only or 1-character queries.
   const [user, queryVec] = await Promise.all([
     resolveSessionIdentity(request).catch(() => null),
     query.length >= 2 ? embedQueryText(query).catch(() => null) : Promise.resolve(null),
@@ -60,7 +64,7 @@ async function handleSearchRequest(
 
   const bound = hybridSearchQuery({
     search: query,
-    ...(tags.length > 0 ? { tags } : {}),
+    ...filtersToSearchArgs(filters),
     limit,
     ...(vectorB64 ? { vectorB64 } : {}),
   });
@@ -99,13 +103,22 @@ export const Route = createFileRoute("/api/search")({
     handlers: {
       GET: async ({ request }) => {
         const url = new URL(request.url);
-        const repeated = url.searchParams.getAll("tag");
-        const csv = url.searchParams.get("tags");
-        const rawTags = [...repeated, ...(csv ? csv.split(",") : [])];
+        const readMulti = (singular: string, plural: string) => [
+          ...url.searchParams.getAll(singular),
+          ...(url.searchParams.get(plural)?.split(",") ?? []),
+        ];
+        const rawTypes = readMulti("type", "types");
         return handleSearchRequest(
           request,
           url.searchParams.get("q") ?? "",
-          rawTags,
+          {
+            tags: readMulti("tag", "tags"),
+            concerns: readMulti("concern", "concerns"),
+            types: normalizeSearchTypes(rawTypes),
+            forms: readMulti("form", "forms"),
+            authors: readMulti("author", "authors"),
+            titles: url.searchParams.getAll("title"),
+          },
           url.searchParams.get("limit"),
         );
       },
@@ -121,10 +134,27 @@ export const Route = createFileRoute("/api/search")({
         const body = (await request.json().catch(() => null)) as {
           query?: unknown;
           tags?: unknown;
+          concerns?: unknown;
+          types?: unknown;
+          forms?: unknown;
+          authors?: unknown;
+          titles?: unknown;
           limit?: unknown;
         } | null;
         const query = typeof body?.query === "string" ? body.query : "";
-        return handleSearchRequest(request, query, body?.tags, body?.limit);
+        return handleSearchRequest(
+          request,
+          query,
+          {
+            tags: parseStringList(body?.tags),
+            concerns: parseStringList(body?.concerns),
+            types: normalizeSearchTypes(parseStringList(body?.types)),
+            forms: parseStringList(body?.forms),
+            authors: parseStringList(body?.authors),
+            titles: parseStringList(body?.titles, false),
+          },
+          body?.limit,
+        );
       },
     },
   },
